@@ -1,0 +1,2 @@
+rootProject.name = "Feb23_2026_usb-serial-for-android-3.4.4"
+include 'usbSerialForAndroid', 'usbSerialExamples'
