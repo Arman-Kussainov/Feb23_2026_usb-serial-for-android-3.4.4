@@ -90,13 +90,14 @@ public class DevicesFragment extends ListFragment {
         // 1. Add the title at the top of the list
         View header = getActivity().getLayoutInflater().inflate(R.layout.device_list_header, null, false);
         getListView().addHeaderView(header, null, false);
+        waitingCard = header.findViewById(R.id.waiting_card);
 
         // 2. Add the version description card at the bottom of the list
         View footer = getActivity().getLayoutInflater().inflate(R.layout.device_list_footer, null, false);
         getListView().addFooterView(footer, null, false);
 
-        setEmptyText("No USB devices found.\n\nPlease connect the Proportional Counter via USB.");
-        ((TextView) getListView().getEmptyView()).setTextSize(16);
+        // 27.11.2026: no "empty list" text any more - it hid the header and the notes block.
+        // With no device the header shows the "waiting for the detector" card instead.
         setListAdapter(listAdapter);
     }
 
@@ -105,10 +106,29 @@ public class DevicesFragment extends ListFragment {
         inflater.inflate(R.menu.menu_devices, menu);
     }
 
+    // 27.11.2026: the list refreshes itself every 2 s while visible, so a plugged-in detector
+    // appears without pressing anything
+    private View waitingCard;
+    private final android.os.Handler refreshHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable autoRefresh = new Runnable() {
+        @Override public void run() {
+            if (isResumed()) refresh();
+            refreshHandler.postDelayed(this, 2000);
+        }
+    };
+
     @Override
     public void onResume() {
         super.onResume();
         refresh();
+        refreshHandler.removeCallbacks(autoRefresh);
+        refreshHandler.postDelayed(autoRefresh, 2000);
+    }
+
+    @Override
+    public void onPause() {
+        refreshHandler.removeCallbacks(autoRefresh);
+        super.onPause();
     }
 
     @Override
@@ -162,6 +182,7 @@ public class DevicesFragment extends ListFragment {
             }
         }
         listAdapter.notifyDataSetChanged();
+        if (waitingCard != null) waitingCard.setVisibility(listItems.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
     @Override
