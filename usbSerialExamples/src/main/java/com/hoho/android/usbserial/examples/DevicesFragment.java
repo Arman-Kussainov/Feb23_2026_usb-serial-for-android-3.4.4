@@ -1,3 +1,15 @@
+/*
+ * Neutron Counter - Android app for a neutron detector with an FTDI USB interface.
+ * Copyright (c) 2022-2026 Arman Kussainov
+ *
+ * Based on the example app of usb-serial-for-android
+ * (https://github.com/mik3y/usb-serial-for-android):
+ *   Copyright (c) 2011-2013 Google Inc.
+ *   Copyright (c) 2013 Mike Wakerly
+ *
+ * Licensed under the MIT License, see LICENSE.txt in the project root.
+ */
+
 package com.hoho.android.usbserial.examples;
 
 import android.app.AlertDialog;
@@ -74,10 +86,17 @@ public class DevicesFragment extends ListFragment {
     public void onActivityCreated(Bundle savedInstanceState) {
         super.onActivityCreated(savedInstanceState);
         setListAdapter(null);
+
+        // 1. Add the title at the top of the list
         View header = getActivity().getLayoutInflater().inflate(R.layout.device_list_header, null, false);
         getListView().addHeaderView(header, null, false);
-        setEmptyText("<Arman! no USB devices found>");
-        ((TextView) getListView().getEmptyView()).setTextSize(18);
+
+        // 2. Add the version description card at the bottom of the list
+        View footer = getActivity().getLayoutInflater().inflate(R.layout.device_list_footer, null, false);
+        getListView().addFooterView(footer, null, false);
+
+        setEmptyText("No USB devices found.\n\nPlease connect the Proportional Counter via USB.");
+        ((TextView) getListView().getEmptyView()).setTextSize(16);
         setListAdapter(listAdapter);
     }
 

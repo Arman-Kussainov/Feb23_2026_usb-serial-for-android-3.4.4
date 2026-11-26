@@ -1,6 +1,20 @@
+/*
+ * Neutron Counter - Android app for a neutron detector with an FTDI USB interface.
+ * Copyright (c) 2022-2026 Arman Kussainov
+ *
+ * Based on the example app of usb-serial-for-android
+ * (https://github.com/mik3y/usb-serial-for-android):
+ *   Copyright (c) 2011-2013 Google Inc.
+ *   Copyright (c) 2013 Mike Wakerly
+ *
+ * Licensed under the MIT License, see LICENSE.txt in the project root.
+ */
+
 package com.hoho.android.usbserial.examples;
 
-import static java.lang.Math.abs;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 import static java.lang.Math.round;
 
 import android.app.PendingIntent;
@@ -14,46 +28,145 @@ import android.graphics.Color;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Spannable;
-import android.text.SpannableStringBuilder;
 import android.text.method.ScrollingMovementMethod;
-import android.text.style.ForegroundColorSpan;
+
 import android.view.LayoutInflater;
-import android.view.Menu;
-import android.view.MenuInflater;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.ToggleButton;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 
-import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.hoho.android.usbserial.driver.UsbSerialDriver;
 import com.hoho.android.usbserial.driver.UsbSerialPort;
 import com.hoho.android.usbserial.driver.UsbSerialProber;
 import com.hoho.android.usbserial.util.HexDump;
 import com.hoho.android.usbserial.util.SerialInputOutputManager;
 
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
+import java.io.Writer;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
-import java.util.Arrays;
 import java.util.Date;
-import java.util.EnumSet;
+import android.media.MediaScannerConnection;
 
+import com.github.chrisbanes.photoview.PhotoView;
 public class TerminalFragment extends Fragment implements SerialInputOutputManager.Listener {
+
+    // Cached View References (Eliminates repeated findViewById lookups)
+    private PhotoView localView;
+    private ImageView neutronView;
+    private ImageView mcaView;
+    private TextView countsView;
+    // 22.11.2026 new light UI: header and axis labels
+    private TextView sessionCountsView, connStatusView;
+    private TextView axisSigMax, axisSigMin, axisRateMax, axisRateRange, axisMcaMax;
+    private TextView speedUnitsView, headerTitle;
+    private static final int[] RANGE_PRESETS = {2, 10, 30, 60};            // minutes
+    private static final int[] CHANNEL_PRESETS = {512, 256, 128, 64, 32};  // spectrum channels
+    private long session_events = 0;
+
+    // ---- 22.11.2026 session state ----
+    private String sessionStamp = "";            // session start, used in all file names
+    private volatile String sessionSuffix = "";  // "_LNL509_BLauto512", set when baseline is frozen
+    private long lastUiMs = 0;
+
+    // ---- auto baseline: median of quiet samples, measured once per session, then frozen ----
+    private static final long BASELINE_MEASURE_MS = 10000;
+    private final int[] baseHist = new int[4096];   // 10- or 12-bit ADC
+    private long baseTotal = 0;
+    private long measureStartMs = 0;
+    private boolean baselineFrozen = false;
+    private boolean baselineManual = false;      // Baseline field not empty -> manual value
+    private int baselineManualVal = 500;
+    private boolean skipNextQuiet = false;       // packet right after an event may hold a pulse tail
+    private String baselineFrozenAt = "";
+
+    // ---- 24.11.2026 count rate = N / t (running mean), scrolling plot ----
+    // N = events that passed the filter (LNL; in ZERO mode near-zero pulses) since counting
+    // started (baseline frozen); t = wall-clock time while connected since then.
+    private long accEvents = 0;
+    private int pendingPeak = -1;   // max of the last event packet, waiting for the next packet
+    // 24.11.2026 spectrum display: ADC range shown and number of merged channels (⚙)
+    private static final int SPECTRUM_ADC = 512;
+    private int spectrumChannels = 512;
+    private TextView axisMcaRight;
+    private long countAccMs = 0;          // finished connected segments
+    private long countSegStartMs = 0;     // current connected segment start (0 = not running)
+    private static final int HIST_CAP = 3600;          // 1 value per second, up to 60 min
+    private final float[] rateHist = new float[HIST_CAP];
+    private int histHead = 0, histCount = 0;
+    // 24.11.2026 sliding window: accepted events and duration of every 1-s tick
+    private final int[] secEvents = new int[HIST_CAP];
+    private final int[] secMs = new int[HIST_CAP];
+    private int secHead = 0, secCount = 0;
+    private long lastTickEvents = 0, lastTickMs = 0;
+    private long winEvents = 0;      // events in the last Range minutes
+    private double winSec = 0;       // duration of that window, s
+    private final float[] ratePts = new float[4 * HIST_CAP + 8];
+    private final Runnable rateTick = new Runnable() {
+        @Override public void run() {
+            onRateTick();
+            mainLooper.postDelayed(this, 1000);
+        }
+    };
+    private boolean mcaDirty = false;
+
+    // 22.11.2026 light "print" palette
+    private static final int PLOT_BG = Color.WHITE;
+    private static final int PLOT_GRID = 0xFFE3E3E3;
+    private static final int SIGNAL_A = 0xFF1F4E9C;   // blue
+    private static final int SIGNAL_B = 0xFFD55E00;   // orange
+    private static final int RATE_COLOR = 0xFF1F4E9C;
+    private static final int MCA_COLOR = 0xFFD55E00;
+    private static final int NOISE_COLOR = 0xFF888888;
+
+    // Reusable Graphics Objects (Eliminates heap allocation & GC pressure)
+    private final android.graphics.Paint linePaint = new android.graphics.Paint();
+    private final android.graphics.Paint markerPaint = new android.graphics.Paint();
+    private final android.graphics.Path linePath = new android.graphics.Path();
+    private final android.graphics.Paint gridPaint = new android.graphics.Paint();
+    private final android.graphics.Paint noisePaint = new android.graphics.Paint();
+    private final android.graphics.Paint baselinePaint = new android.graphics.Paint();
+    private final android.graphics.Paint contPaint = new android.graphics.Paint();
+    private final android.graphics.Paint guideLabelPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Paint labelBgPaint = new android.graphics.Paint();
+    private final android.graphics.Paint contMarkerPaint = new android.graphics.Paint();
+    private final android.graphics.Paint timelinePaint = new android.graphics.Paint();
+    private final android.graphics.Paint mcaPaint = new android.graphics.Paint();
+
+
+    private boolean isDrawingPaused = false;
+
+    // Add this field to track whether waveform logging is active:
+    private boolean isLoggingWaveforms = true;   // 23.11.2026: LOG ON by default
+    // 24.11.2026 ZERO mode: record only pulses reaching zero / near zero (min <= zeroLevel)
+    private boolean zeroOnly = false;
+    private int zeroLevel = 5;
+    private boolean lastRestartOk = false;    // result of the last SAVE & RESTART
+    private boolean restartFromZero = false;  // SAVE & RESTART triggered by the ZERO button
+    // default settings: used at start-up and restored by ZERO OFF
+    private static final int DEF_MIN = 250, DEF_MAX = 600, DEF_LNL = 509;
+    private static final int DEF_FRAMES = 10, MAX_FRAMES = 16;   // pulses per waveform screen
+    private boolean captureNextBuffer = false;
+    private final ExecutorService diskExecutor = Executors.newSingleThreadExecutor();
+
+    // Add this field for the MCA spectrum bins:
+    private final int[] mca_bins = new int[1024];
 
     private static final String METAG = "CCCP";
     private static final String INTENT_ACTION_GRANT_USB = BuildConfig.APPLICATION_ID + ".GRANT_USB";
@@ -61,60 +174,82 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
     private static final int READ_WAIT_MILLIS = 2000;
     private final BroadcastReceiver broadcastReceiver;
     private final Handler mainLooper;
-    // works. will be used later for a nicer screen fill
     int height = Resources.getSystem().getDisplayMetrics().heightPixels;
     int width = Resources.getSystem().getDisplayMetrics().widthPixels;
-
-    // check the size
-    int[][] counts_values = new int[2][width];
     // observation time in seconds
     int time_range = 2; // in minutes
-    long time_strt = System.currentTimeMillis(), time_fnshd = 0;
-    private int counter = 0;
 
     // space allotted for the registered signal
-    int window_height = (int) (0.3 * (double) height);
-    int neutron_window_height = (int) (0.5 * (double) window_height);
+    // 22.11.2026: heights re-balanced for the new layout (settings moved to a panel)
+    int window_height = (int) (0.28 * (double) height);
+    int neutron_window_height = (int) (0.15 * (double) height);
     Bitmap mybitmap = Bitmap.createBitmap(width, window_height, Bitmap.Config.ARGB_8888);
     Bitmap TimeBitmap = Bitmap.createBitmap(width, neutron_window_height, Bitmap.Config.ARGB_8888);
 
+    // Create the MCA graph bitmap matching the screen width
+    Bitmap McaBitmap = Bitmap.createBitmap(width, neutron_window_height, Bitmap.Config.ARGB_8888);
+
+    // 22.11.2026: one Canvas per bitmap, created once (replaces per-pixel setPixel drawing)
+    private final android.graphics.Canvas sigCanvas = new android.graphics.Canvas(mybitmap);
+    private final android.graphics.Canvas timeCanvas = new android.graphics.Canvas(TimeBitmap);
+    private final android.graphics.Canvas mcaCanvas = new android.graphics.Canvas(McaBitmap);
+    // reusable buffers: timeline line segments and parsed ADC samples of one USB packet
+    private final float[] timelinePts = new float[8 * width + 8];
+    private int[] samples = new int[64];
+
     int frame_count = 0;
     int color_switch = 0;
-    long time_start = 0, time_passed = 0, report_time_start=0, report_time_passed=0;
+    long time_start = 0, time_passed = 0;
     int events_counter = 0;
-    int total_events_counter = 0;
 
     double count_speed = 0;
     int low_noise=509;
-    int high_noise=513;
+    // int high_noise=513;
+
+    // Add this field to store the committed baseline parameter:
+    int baseline_val = 500;
+
     // data range to display
     double min, max;
     double resolution;
     // scaling for speed count
-    double scaling = 20d;
+    //double scaling = 20d;
+
+
     // how thick should be data point displayed
-    int half_width_y, half_width_x, thk=0;
+    //int half_width_y, half_width_x, thk=0;
+    private static final int HALF_WIDTH = 0;
+    //private static final int FIXED_MAX_FRAMES = 11;
+    int max_frames;
     int data_points;
     int frame_width;
-    int max_frames;
+    //int max_frames;
     private int deviceId, portNum, baudRate;
     private boolean withIoManager;
     private TextView receiveText;
-    private ControlLines controlLines;
+    //private ControlLines controlLines;
     private SerialInputOutputManager usbIoManager;
     private UsbSerialPort usbSerialPort;
     private UsbPermission usbPermission = UsbPermission.Unknown;
     private boolean connected = false;
 
     File CountsData;
-    File NeutronCounts;
-    FileWriter counts_writer;
+
+    // Add these fields to manage the raw waveform file session:
+    private File WaveformsDataFile;
+    private Writer waveforms_writer;          // 22.11.2026 buffered
+    private long lastWaveFlush = 0;
 
     long current_Time_Millis;
-    SimpleDateFormat sdf = new SimpleDateFormat("dd-MM-yyyy HH:mm:ss");
-    SimpleDateFormat stamp = new SimpleDateFormat("HHmmss_ddMMyyyy");
+    // 15.04.2026
+    SimpleDateFormat sdf = new SimpleDateFormat("yyyy MM dd HH mm ss", java.util.Locale.US);
+    SimpleDateFormat stamp = new SimpleDateFormat("HHmmss_ddMMyyyy'_UTC'");
 
-    String data_string;
+    private final SimpleDateFormat logTimeFormat = new SimpleDateFormat("HH:mm:ss", java.util.Locale.US);
+    // 22.11.2026: SimpleDateFormat is not thread-safe -> separate copies for the disk thread
+    private final SimpleDateFormat sdfDisk = new SimpleDateFormat("yyyy MM dd HH mm ss", java.util.Locale.US);
+    private final SimpleDateFormat stampDisk = new SimpleDateFormat("HHmmss_ddMMyyyy'_UTC'", java.util.Locale.US);
+
 
     public TerminalFragment() {
         broadcastReceiver = new BroadcastReceiver() {
@@ -130,7 +265,7 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         mainLooper = new Handler(Looper.getMainLooper());
     }
 
-      @Override
+    @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setHasOptionsMenu(true);
@@ -139,65 +274,70 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         portNum = getArguments().getInt("port");
         baudRate = getArguments().getInt("baud");
         withIoManager = getArguments().getBoolean("withIoManager");
-
-        // 28.06.2023 May be move it to onResume?
-        // Arrange data write to file
+        // 15.04.2026 Force UTC at the start
+        sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        stamp.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        logTimeFormat.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        sdfDisk.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        stampDisk.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        // PUBLIC STORAGE FIX (Visible in File Manager)
         try {
-            CountsData = new File(Environment.getExternalStorageDirectory(), "NeutronMonitor");
+            // Get the public Documents folder
+            File publicDocuments = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
+            CountsData = new File(publicDocuments, "NeutronMonitor");
+
             if (!CountsData.exists()) {
                 CountsData.mkdirs();
             }
-            String file_name = "Data_"+stamp.format(new Date((System.currentTimeMillis())))+".txt" ;
-            NeutronCounts = new File(CountsData, file_name);
-            counts_writer = new FileWriter(NeutronCounts);
+            // 22.11.2026: the Data file is created when the baseline is frozen
+            // (its name carries LNL and Baseline), see freezeBaseline()
 
-        } catch (IOException e) {
+        } catch (Exception e) {
             e.printStackTrace();
+            // Fallback: If public storage fails, go back to the hidden one so the app doesn't crash
+            CountsData = new File(requireContext().getExternalFilesDir(null), "NeutronMonitor");
+            CountsData.mkdirs();
         }
+        startSession(System.currentTimeMillis());
+    }
 
+
+    // Android 12+: FLAG_MUTABLE so the system can add EXTRA_PERMISSION_GRANTED to the intent.
+    // Android 14+: a mutable PendingIntent must use an explicit intent (setPackage).
+    private PendingIntent createUsbPermissionIntent() {
+        Intent intent = new Intent(INTENT_ACTION_GRANT_USB);
+        intent.setPackage(requireActivity().getPackageName());
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0;
+        return PendingIntent.getBroadcast(requireActivity(), 0, intent, flags);
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        getActivity().registerReceiver(broadcastReceiver, new IntentFilter(INTENT_ACTION_GRANT_USB));
+        // Android 14+: receivers must declare exported/not exported. ContextCompat keeps old phones working.
+        ContextCompat.registerReceiver(requireActivity(), broadcastReceiver,
+                new IntentFilter(INTENT_ACTION_GRANT_USB), ContextCompat.RECEIVER_NOT_EXPORTED);
 
         if (usbPermission == UsbPermission.Unknown || usbPermission == UsbPermission.Granted)
             mainLooper.post(this::connect);
 
-        // clear the screen from the previous data
-        TimeBitmap.eraseColor(Color.BLACK);
+        // Session continues after a pause: only display settings are refreshed here,
+        // LNL / Baseline / Range change only with SAVE & RESTART (they are in the file names)
+        refreshParametersSafely(measureStartMs == 0);
 
-        EditText TestView = (EditText) getView().findViewById(R.id.DisplayedRangeInMinutes);
-        time_range= Integer.parseInt(TestView.getText().toString());
-
-
-        EditText MinEditText=(EditText) getView().findViewById(R.id.MinValue);
-        min= Integer.parseInt(MinEditText.getText().toString());
-
-        EditText MaxEditText=(EditText) getView().findViewById(R.id.MaxValue);
-        max= Integer.parseInt(MaxEditText.getText().toString());
-
-        EditText PointThickness=(EditText) getView().findViewById(R.id.ThicknessValue);
-        thk= Integer.parseInt(PointThickness.getText().toString());
-
-        EditText LowNoiseText=(EditText) getView().findViewById(R.id.NoiseLowValue);
-        low_noise= Integer.parseInt(LowNoiseText.getText().toString());
-
-        EditText HighNoiseText=(EditText) getView().findViewById(R.id.NoiseHighValue);
-        high_noise= Integer.parseInt(HighNoiseText.getText().toString());
-
-        EditText ScalingFactor=(EditText) getView().findViewById(R.id.DisplayedScaling);
-        scaling= Integer.parseInt(ScalingFactor.getText().toString());
-
-        counter = 0;frame_count=0;
-        time_strt = System.currentTimeMillis();
-        time_fnshd = 0;
-
+        frame_count = 0;
+        pendingCont = false;
+        waveWinStartMs = System.currentTimeMillis();
+        drawTimeline();
+        drawSpectrum();
+        updateHeader();
+        mainLooper.removeCallbacks(rateTick);
+        mainLooper.postDelayed(rateTick, 1000);
     }
 
     @Override
     public void onPause() {
+        mainLooper.removeCallbacks(rateTick);
         if (connected) {
             status("disconnected");
             disconnect();
@@ -208,137 +348,308 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
 
     @Override
     public void onDestroy() {
-        try {
-            counts_writer.flush();
-            counts_writer.close();
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
+        diskExecutor.execute(() -> {
+            try {
+                // Close active waveforms writer on destroy
+                if (waveforms_writer != null) {
+                    waveforms_writer.flush();
+                    waveforms_writer.close();
+                    waveforms_writer = null;
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        });
 
         super.onDestroy();
     }
 
-
-
-        /*
+    /*
      * UI
      */
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+
         View view = inflater.inflate(R.layout.fragment_terminal, container, false);
-        receiveText = view.findViewById(R.id.receive_text);                          // TextView performance decreases with number of spans
-        receiveText.setTextColor(getResources().getColor(R.color.colorRecieveText)); // set as default color to reduce number of spans
+
+        // Cache view references once
+        receiveText = view.findViewById(R.id.receive_text);
+        localView = view.findViewById(R.id.graph);
+        neutronView = view.findViewById(R.id.time_graph);
+        mcaView = view.findViewById(R.id.mca_graph);
+        countsView = view.findViewById(R.id.DisplayedCountSpeed);
+        sessionCountsView = view.findViewById(R.id.session_counts);
+        connStatusView = view.findViewById(R.id.conn_status);
+        axisSigMax = view.findViewById(R.id.axis_sig_max);
+        axisSigMin = view.findViewById(R.id.axis_sig_min);
+        axisRateMax = view.findViewById(R.id.axis_rate_max);
+        axisRateRange = view.findViewById(R.id.axis_rate_range);
+        axisMcaMax = view.findViewById(R.id.axis_mca_max);
+        speedUnitsView = view.findViewById(R.id.SpeedUnits);
+        headerTitle = view.findViewById(R.id.header_title);
+        waveTitle = view.findViewById(R.id.wave_title);
+        axisMcaRight = view.findViewById(R.id.axis_mca_right);
+        // 25.11.2026: Range and spectrum channels are buttons in the plot title rows;
+        // each tap switches to the next preset and applies immediately
+        Button rangeBtn = view.findViewById(R.id.range_btn);
+        rangeBtn.setText(time_range + " min");
+        rangeBtn.setOnClickListener(v -> {
+            int i = 0;
+            while (i < RANGE_PRESETS.length && RANGE_PRESETS[i] != time_range) i++;
+            time_range = RANGE_PRESETS[(i + 1) % RANGE_PRESETS.length];
+            rangeBtn.setText(time_range + " min");
+            if (axisRateRange != null) axisRateRange.setText("last " + time_range + " min");
+            drawTimeline();
+            updateHeader();
+            status("Range = " + time_range + " min");
+        });
+        Button chBtn = view.findViewById(R.id.channels_btn);
+        chBtn.setText(spectrumChannels + " ch");
+        chBtn.setOnClickListener(v -> {
+            int i = 0;
+            while (i < CHANNEL_PRESETS.length && CHANNEL_PRESETS[i] != spectrumChannels) i++;
+            spectrumChannels = CHANNEL_PRESETS[(i + 1) % CHANNEL_PRESETS.length];
+            chBtn.setText(spectrumChannels + " ch");
+            drawSpectrum();
+        });
+
+        // Pre-configure static paint styles
+        linePaint.setStyle(android.graphics.Paint.Style.STROKE);
+        linePaint.setStrokeWidth(2f);
+        linePaint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        linePaint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+        linePaint.setAntiAlias(true);
+
+        markerPaint.setStyle(android.graphics.Paint.Style.FILL);
+        markerPaint.setAntiAlias(true);
+
+        gridPaint.setColor(PLOT_GRID);
+        gridPaint.setStrokeWidth(1f);
+
+        noisePaint.setColor(NOISE_COLOR);
+        noisePaint.setStrokeWidth(2f);
+        noisePaint.setPathEffect(new android.graphics.DashPathEffect(new float[]{12f, 8f}, 0f));
+
+        baselinePaint.setColor(0xFF2E7D32);   // green
+        baselinePaint.setStrokeWidth(2f);
+
+        guideLabelPaint.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
+        guideLabelPaint.setTypeface(android.graphics.Typeface.MONOSPACE);
+        labelBgPaint.setStyle(android.graphics.Paint.Style.FILL);
+
+        contPaint.setColor(0xFF9E9E9E);       // grey dashed: packet after the pulse
+        contPaint.setStyle(android.graphics.Paint.Style.STROKE);
+        contPaint.setStrokeWidth(2f);
+        contPaint.setAntiAlias(true);
+        contPaint.setPathEffect(new android.graphics.DashPathEffect(new float[]{8f, 6f}, 0f));
+        contMarkerPaint.setColor(0xFF9E9E9E);
+        contMarkerPaint.setStyle(android.graphics.Paint.Style.FILL);
+        contMarkerPaint.setAntiAlias(true);
+
+        timelinePaint.setColor(RATE_COLOR);
+        timelinePaint.setStrokeWidth(3f);   // same 3-pixel bold trace as before
+        timelinePaint.setStrokeCap(android.graphics.Paint.Cap.SQUARE);
+
+        mcaPaint.setColor(MCA_COLOR);
+        mcaPaint.setStyle(android.graphics.Paint.Style.FILL);
+
+        // Bitmaps are attached once; afterwards only invalidate() is needed
+        // (this also keeps the PhotoView zoom instead of resetting it on every packet)
+        clearPlot(sigCanvas);
+        clearPlot(timeCanvas);
+        clearPlot(mcaCanvas);
+        localView.setImageBitmap(mybitmap);
+        neutronView.setImageBitmap(TimeBitmap);
+        mcaView.setImageBitmap(McaBitmap);
+
+        // Settings panel toggle
+        View settingsPanel = view.findViewById(R.id.settings_panel);
+        view.findViewById(R.id.settings_btn).setOnClickListener(v ->
+                settingsPanel.setVisibility(settingsPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+
+        // status text colour now comes from the layout (light theme)
         receiveText.setMovementMethod(ScrollingMovementMethod.getInstance());
+        setConnStatus(false);
+
         // 25.05.2023
-        receiveText.setVisibility(View.GONE);
+        //receiveText.setVisibility(View.GONE);
 
-        TextView sendText = view.findViewById(R.id.send_text);
-        View sendBtn = view.findViewById(R.id.send_btn);
-        sendBtn.setOnClickListener(v -> send(sendText.getText().toString()));
-        View receiveBtn = view.findViewById(R.id.receive_btn);
-        // 25.05.2023
-        // Hided some views and buttons in hope to speed up interface refresh
-        sendText.setVisibility(View.GONE);
-        sendBtn.setVisibility(View.GONE);
-        receiveBtn.setVisibility(View.GONE);
+        View stopBtn = view.findViewById(R.id.stop_btn);
+        stopBtn.setOnClickListener(v -> {
+            // AK 12.06.2026: Combined Logic - Save and Restart only if fields are valid
+            lastRestartOk = refreshParametersSafely(true);
+            if (lastRestartOk) {
+                // 25.11.2026: screenshot of the finished session, BEFORE the plots are cleared
+                // (only when the user presses SAVE & RESTART, not when ZERO restarts the session)
+                if (!restartFromZero) saveScreenshot();
+                status("SAVE & RESTART: closing session, applying new settings.");
 
-        controlLines = new ControlLines(view);
+                // 25.11.2026: only the waveform CSV is kept as a file (Data_*.txt and
+                // Spectrum_*.txt/.png are no longer written). Close it on the disk thread.
+                diskExecutor.execute(() -> {
+                    try {
+                        if (waveforms_writer != null) {
+                            waveforms_writer.flush();
+                            waveforms_writer.close();
+                            waveforms_writer = null;
+                            if (getContext() != null && WaveformsDataFile != null)
+                                MediaScannerConnection.scanFile(getContext(),
+                                        new String[]{WaveformsDataFile.getAbsolutePath()}, null, null);
+                        }
+                    } catch (IOException e) {
+                        e.printStackTrace();
+                    }
+                });
 
-        if (withIoManager) {
-            receiveBtn.setVisibility(View.GONE);
-        } else {
-            receiveBtn.setOnClickListener(v -> read());
-        }
+// 3. Reset visual and logic state
+                clearPlot(sigCanvas);
+                clearPlot(timeCanvas);
+                clearPlot(mcaCanvas);
 
-        // Hide all buttons from USB driver utility
-        View AllBtn = view.findViewById(R.id.AllButtons);
-        AllBtn.setVisibility(View.GONE);
+                // Force UI ImageViews to redraw the cleared canvases instantly
+                localView.invalidate();
+                neutronView.invalidate();
+                mcaView.invalidate();
 
-        // Get the range to display from UI
-        EditText RangeInMinutes=view.findViewById(R.id.DisplayedRangeInMinutes);
-        // default range value
-        RangeInMinutes.setText("2");
-        time_range= Integer.parseInt(RangeInMinutes.getText().toString());
+                axisRateMax.setText("");
+                axisMcaMax.setText("");
+
+                frame_count = 0;
+                pendingCont = false;
+                waveWinStartMs = System.currentTimeMillis();
+                events_counter = 0;
+                count_speed = 0.0; // Reset active speed calculation variable
+
+                time_start = System.currentTimeMillis();
+
+                // 4. New session: baseline is measured again
+                startSession(System.currentTimeMillis());
+                updateHeader();
+                drawSignalGuides();   // LNL line on the cleared waveform plot (Baseline after freeze)
+
+            } else {
+                Toast.makeText(getActivity(), "INVALID INPUT: Session continues with old settings.", Toast.LENGTH_LONG).show();
+            }
+        });
+
+
+
+        View pauseBtn = view.findViewById(R.id.pause_btn);
+        pauseBtn.setOnClickListener(v -> {
+            isDrawingPaused = !isDrawingPaused;
+            if (isDrawingPaused) {
+                ((Button) pauseBtn).setText("UNFREEZE");
+                pauseBtn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#D55E00")));
+                status("Waveform plot frozen. Acquisition and recording continue.");
+            } else {
+                ((Button) pauseBtn).setText("FREEZE");
+                pauseBtn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#1F4E9C")));
+                status("Waveform plot live again.");
+            }
+        });
+
+
+        // 25.11.2026: the LOG button is removed - waveform logging is always on.
+        // The screenshot (2x render of the app screen) is taken by SAVE & RESTART.
+
+        // 24.11.2026 ZERO mode toggle: record only pulses with min <= "Zero ≤" level (+ tail packet).
+        // Switching closes the current waveform file; the next one is named ..._ZEROle<level>.csv
+        View zeroBtn = view.findViewById(R.id.zero_btn);
+        EditText ZeroText = view.findViewById(R.id.ZeroLevelValue);
+        EditText LowNoiseField = view.findViewById(R.id.NoiseLowValue);
+        EditText MinField = view.findViewById(R.id.MinValue);
+        EditText MaxField = view.findViewById(R.id.MaxValue);
+        ZeroText.setText(String.valueOf(zeroLevel));
+        zeroBtn.setOnClickListener(v -> {
+            if (!zeroOnly) {
+                int z;
+                try {
+                    z = Integer.parseInt(ZeroText.getText().toString().trim());
+                } catch (NumberFormatException e) {
+                    z = -1;
+                }
+                if (z < 0 || z >= 1024) {
+                    Toast.makeText(getActivity(), "INVALID INPUT: Zero level must be 0…1023.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                // 24.11.2026: ZERO ON -> display 0..1023, LNL = Zero level, new session
+                // (counting, count speed, N and recording then all refer to clipped pulses)
+                String pMin = MinField.getText().toString(), pMax = MaxField.getText().toString(),
+                        pLnl = LowNoiseField.getText().toString();
+                MinField.setText("0");
+                MaxField.setText("1023");
+                LowNoiseField.setText(String.valueOf(z));
+                zeroLevel = z;
+                zeroOnly = true;
+                restartFromZero = true;
+                stopBtn.performClick();          // SAVE & RESTART with the new values
+                restartFromZero = false;
+                if (!lastRestartOk) {            // other settings invalid -> undo, stay in normal mode
+                    zeroOnly = false;
+                    MinField.setText(pMin); MaxField.setText(pMax); LowNoiseField.setText(pLnl);
+                    return;
+                }
+                captureNextBuffer = false;   // don't carry a tail armed in the normal mode
+                ((Button) zeroBtn).setText("ZERO ON");
+                zeroBtn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#7B1FA2")));
+                status("ZERO mode: display 0…1023, LNL = " + zeroLevel + ", new session.");
+            } else {
+                // ZERO OFF -> Min / Max / LNL back to the defaults, new session
+                String pMin = MinField.getText().toString(), pMax = MaxField.getText().toString(),
+                        pLnl = LowNoiseField.getText().toString();
+                MinField.setText(String.valueOf(DEF_MIN));
+                MaxField.setText(String.valueOf(DEF_MAX));
+                LowNoiseField.setText(String.valueOf(DEF_LNL));
+                zeroOnly = false;
+                restartFromZero = true;
+                stopBtn.performClick();
+                restartFromZero = false;
+                if (!lastRestartOk) {
+                    zeroOnly = true;
+                    MinField.setText(pMin); MaxField.setText(pMax); LowNoiseField.setText(pLnl);
+                    return;
+                }
+                ((Button) zeroBtn).setText("ZERO OFF");
+                zeroBtn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#757575")));
+                status("ZERO mode off: defaults Min " + DEF_MIN + ", Max " + DEF_MAX + ", LNL " + DEF_LNL + ", new session.");
+            }
+        });
+
+
+
 
         // signal min value to display
         EditText MinEditText=view.findViewById(R.id.MinValue);
         // default range value
-        MinEditText.setText("250");
-        min= Integer.parseInt(MinEditText.getText().toString());
+        MinEditText.setText(String.valueOf(DEF_MIN));
 
         // signal max value to display
         EditText MaxEditText=view.findViewById(R.id.MaxValue);
-        MaxEditText.setText("600");
-        max= Integer.parseInt(MaxEditText.getText().toString());
-
-        // point thickness to display
-        EditText PointThickness=view.findViewById(R.id.ThicknessValue);
-        PointThickness.setText("2");
-        thk= Integer.parseInt(PointThickness.getText().toString());
+        MaxEditText.setText(String.valueOf(DEF_MAX));
 
         // noise low level
         EditText LowNoiseText=view.findViewById(R.id.NoiseLowValue);
-        LowNoiseText.setText("509");
-        low_noise= Integer.parseInt(LowNoiseText.getText().toString());
+        LowNoiseText.setText(String.valueOf(DEF_LNL));
 
-        // noise high level
-        EditText HighNoiseText=view.findViewById(R.id.NoiseHighValue);
-        HighNoiseText.setText("513");
-        high_noise= Integer.parseInt(HighNoiseText.getText().toString());
+        // Initialize your baseline configuration field with 500 by default:
+        EditText BaselineText = view.findViewById(R.id.BaselineValue);
+        BaselineText.setText("");          // empty = auto (median, frozen per session)
+        BaselineText.setHint("auto");
 
-        // Scaling of the speed count
-        EditText ScalingFactor=view.findViewById(R.id.DisplayedScaling);
-        ScalingFactor.setText("10");
-        scaling= Integer.parseInt(ScalingFactor.getText().toString());
+        // Frames per window: default = all that fit the screen width (24 on a 720 px screen)
+        EditText FramesText = view.findViewById(R.id.FramesValue);
+        // 24.11.2026: Frames = pulses per screen (each = pulse + next packet), default 10
+        FramesText.setText(String.valueOf(DEF_FRAMES));
+        FramesText.setHint("1–" + MAX_FRAMES);
 
         return view;
     }
 
     @Override
-    public void onCreateOptionsMenu(@NonNull Menu menu, MenuInflater inflater) {
-        inflater.inflate(R.menu.menu_terminal, menu);
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        int id = item.getItemId();
-        if (id == R.id.clear) {
-            receiveText.setText("");
-            return true;
-        } else if (id == R.id.send_break) {
-            if (!connected) {
-                Toast.makeText(getActivity(), "not connected", Toast.LENGTH_SHORT).show();
-            } else {
-                try {
-                    usbSerialPort.setBreak(true);
-                    Thread.sleep(100); // should show progress bar instead of blocking UI thread
-                    usbSerialPort.setBreak(false);
-                    SpannableStringBuilder spn = new SpannableStringBuilder();
-                    spn.append("send <break>\n");
-                    spn.setSpan(new ForegroundColorSpan(getResources().getColor(R.color.colorSendText)), 0, spn.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    receiveText.append(spn);
-                } catch (UnsupportedOperationException ignored) {
-                    Toast.makeText(getActivity(), "BREAK not supported", Toast.LENGTH_SHORT).show();
-                } catch (Exception e) {
-                    Toast.makeText(getActivity(), "BREAK failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-                }
-            }
-            return true;
-        } else {
-            return super.onOptionsItemSelected(item);
-        }
-    }
-
-    /*
-     * Serial
-     */
-    @Override
     public void onNewData(byte[] data) {
-
         mainLooper.post(() -> {
             receive(data);
         });
-
     }
 
     @Override
@@ -375,10 +686,25 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
             return;
         }
         usbSerialPort = driver.getPorts().get(portNum);
-        UsbDeviceConnection usbConnection = usbManager.openDevice(driver.getDevice());
+        UsbDeviceConnection usbConnection = null;
+        try {
+            if (usbManager.hasPermission(driver.getDevice())) {
+                usbConnection = usbManager.openDevice(driver.getDevice());
+            } else {
+                // Request permission if we don't have it
+                PendingIntent usbPermissionIntent = createUsbPermissionIntent();
+                usbManager.requestPermission(driver.getDevice(), usbPermissionIntent);
+                status("Requesting USB permission...");
+                return; // Stop here and wait for the user to click OK
+            }
+        } catch (Exception e) {
+            status("Connection error: " + e.getMessage());
+            return;
+        }
+
         if (usbConnection == null && usbPermission == UsbPermission.Unknown && !usbManager.hasPermission(driver.getDevice())) {
             usbPermission = UsbPermission.Requested;
-            PendingIntent usbPermissionIntent = PendingIntent.getBroadcast(getActivity(), 0, new Intent(INTENT_ACTION_GRANT_USB), 0);
+            PendingIntent usbPermissionIntent = createUsbPermissionIntent();
             usbManager.requestPermission(driver.getDevice(), usbPermissionIntent);
             return;
         }
@@ -399,7 +725,12 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
             }
             status("connected");
             connected = true;
-            controlLines.start();
+            deviceLabel = describeDevice(driver);
+            setConnStatus(true);
+            if (baselineFrozen && countSegStartMs == 0) countSegStartMs = System.currentTimeMillis();
+            time_start = System.currentTimeMillis();
+
+            //controlLines.start();
         } catch (Exception e) {
             status("connection failed: " + e.getMessage());
             disconnect();
@@ -407,464 +738,752 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
     }
 
     private void disconnect() {
-    try{
-        counts_writer.flush();
-        counts_writer.close();
-    } catch (IOException e) {
-        e.printStackTrace();
-    }
+        connected = false;
+        zeroRunOpen = false;   // a reconnect never continues a pulse
+        setConnStatus(false);
+        stopCountSegment(System.currentTimeMillis());
+        //controlLines.stop();
 
-    connected = false;
-        controlLines.stop();
         if (usbIoManager != null) {
             usbIoManager.setListener(null);
             usbIoManager.stop();
         }
         usbIoManager = null;
+
         try {
-            usbSerialPort.close();
-        } catch (IOException ignored) {
-        }
+            if (usbSerialPort != null) {
+                usbSerialPort.close();
+            }
+        } catch (IOException ignored) {}
         usbSerialPort = null;
-    }
 
-    private void send(String str) {
-        if (!connected) {
-            Toast.makeText(getActivity(), "not connected", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try {
+// --- DATA SAFETY SECRETS ---
+        diskExecutor.execute(() -> {
+            try {
+                // Close active waveforms writer on disconnect
+                if (waveforms_writer != null) {
+                    waveforms_writer.flush();
+                    waveforms_writer.close();
+                    waveforms_writer = null;
+                }
 
-            byte[] data = (str + '\n').getBytes();
-            SpannableStringBuilder spn = new SpannableStringBuilder();
-            spn.append("send " + data.length + " bytes\n");
-            spn.append(HexDump.dumpHexString(data)).append("\n");
-            spn.setSpan(new ForegroundColorSpan(getResources().getColor(R.color.colorSendText)), 0, spn.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-            receiveText.append(spn);
-            usbSerialPort.write(data, WRITE_WAIT_MILLIS);
-        } catch (Exception e) {
-            onRunError(e);
-        }
-    }
+                // This makes the file pop up in the File Manager immediately!
+                if (getContext() != null && WaveformsDataFile != null) {
+                    MediaScannerConnection.scanFile(getContext(),
+                            new String[]{WaveformsDataFile.getAbsolutePath()}, null, null);
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        });
 
-    private void read() {
-        if (!connected) {
-            Toast.makeText(getActivity(), "not connected", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try {
-            // Check if this line responsible for the length of data piece
-            byte[] buffer = new byte[8192];
-            int len = usbSerialPort.read(buffer, READ_WAIT_MILLIS);
-            receive(Arrays.copyOf(buffer, len));
-        } catch (IOException e) {
-            // when using read with timeout, USB bulkTransfer returns -1 on timeout _and_ errors
-            // like connection loss, so there is typically no exception thrown here on error
-            status("connection lost: " + e.getMessage());
-            disconnect();
-        }
     }
 
     private void receive(byte[] data) {
 
-        long time_stamp_step = 6*10000; // 6*10 sec for time stamp
+        if (data.length == 0) return;
+        pktCount++;   // 25.11.2026: packets/s indicator in the waveform title
 
-        ImageView neutronView = (ImageView) getView().findViewById(R.id.time_graph);
-        // 26.05.2024 Temporarily disable, assuming it will lighten up interface refresh
-        // neutronView.setVisibility(View.GONE);
+        long now = System.currentTimeMillis();
 
-        EditText countsView = (EditText) getView().findViewById(R.id.DisplayedCountSpeed);
-
-        // do once :)
-        if (counter == 0) {
-            TimeBitmap.eraseColor(Color.BLACK);
+        // Parse the packet ONCE: samples, valley (min) and zero-point check
+        int nSamples = data.length / 2;
+        if (samples.length < nSamples) samples = new int[nSamples];
+        int minVal = Integer.MAX_VALUE;
+        int maxVal = Integer.MIN_VALUE;
+        boolean hasZeroPoint = false;
+        for (int i = 0; i < data.length - 1; i += 2) {
+            int signal_decimal = ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+            samples[i / 2] = signal_decimal;
+            if (signal_decimal < minVal) minVal = signal_decimal;
+            if (signal_decimal > maxVal) maxVal = signal_decimal;
+            if (signal_decimal <= 0) hasZeroPoint = true;
         }
 
-        //  The four values below are set through UI
-        //low_noise = 509;
-        //high_noise = 513;
+        // 26.11.2026: ZERO mode triggers on ANY sample <= Zero level (one event per run of such
+        // samples, a run continuing from the previous frame is not a new event). Normal mode keeps
+        // the original rule: minimum below LNL + 3 non-decreasing samples (HexDump.returnCounts).
+        int events = zeroOnly ? countZeroPulses(samples, nSamples, zeroLevel)
+                              : HexDump.returnCounts(data, low_noise);
 
-        // data range to display
-        // min = 250;
-        // max = 600;
+        // LAZY WAVEFORM LOGGER ROUTINE: Catches current event OR forced next tail buffer
+        // Starts once the baseline is frozen: the first ~10 s of a session are usually unstable,
+        // and the file name then carries the final LNL + Baseline
+        // 24.11.2026 ZERO mode: only event packets whose minimum is <= zeroLevel (+ their tail packet)
+        boolean wantPacket = zeroOnly
+                ? ((events != 0 && minVal <= zeroLevel) || captureNextBuffer)
+                : (events != 0 || captureNextBuffer);
+        if (isLoggingWaveforms && baselineFrozen && wantPacket) {
+            final byte[] dataCopy = data.clone();
+            final long timestamp = now;
+            final String fileSuffix = sessionSuffix + (zeroOnly ? "_ZEROle" + zeroLevel : "");
+            diskExecutor.execute(() -> writeWaveformToFile(timestamp, dataCopy, fileSuffix));
+            captureNextBuffer = false;
+        }
 
-        resolution = (double) window_height / (max - min);
-
-        // how thick should be data point displayed
-        // extracted from UI
-        half_width_x = thk;
-        half_width_y = thk;
-
-        //int frame_width=31*2; //<---- WHY?... see full formula below
-        // I'm assuming/detecting that we have 62 bytes-> 31 data points. Probably is determined by a buffer size
-        // my buffer size is 62 bytes. It is devices specific (most probably) and ... whatever)
-        data_points = data.length / 2;
-        // the "tails" of two adjacent data points overlap by  half_width_x
-        frame_width = (2 * half_width_x + 1) * data_points - (data_points - 1) * half_width_x;
-        max_frames = width / frame_width;
-
-
-        SpannableStringBuilder spn = new SpannableStringBuilder();
-        //spn.append("receive " + data.length + " bytes\n");
-        if (data.length >= 0) {
-            // comment out the next line if no numerical output is necessary
-            // spn.append(HexDump.dumpHexString(data)).append("\n");
-            int events = HexDump.returnCounts(data, low_noise);
-
-            if (events != 0) {
-
-                if (frame_count == max_frames) {
-
-                    //spn.append(String.valueOf(round(count_speed * 10d) / 10d)).
-                    //        append(" counts/second").append("\n");
-
-                    countsView.setText(String.valueOf(round(count_speed * 10d) / 10d));
-
-                    // code for continuous count speed monitoring and display
-                    time_fnshd = (System.currentTimeMillis() - time_strt)
-                            // adjusted for the width of the screen !!
-                            * width / (1000 * time_range * 60);
-
-                    if (time_fnshd > (width - 1)) {
-                        time_strt = System.currentTimeMillis();
-                        time_fnshd = 0;
-                        counter = 0;
-                        TimeBitmap.eraseColor(Color.BLACK);
+        // AUTO BASELINE: median of quiet samples during the first 10 s of the session
+        if (!baselineFrozen) {
+            if (baselineManual) {
+                freezeBaseline(now);
+            } else {
+                if (measureStartMs == 0) measureStartMs = now;
+                if (events == 0 && !skipNextQuiet) {
+                    for (int k = 0; k < nSamples; k++) {
+                        int v = samples[k];
+                        if (v >= 0 && v < baseHist.length) { baseHist[v]++; baseTotal++; }
                     }
-                    // position along the time line fitted within screen size = width - 1
-                    counts_values[0][counter] = (int) time_fnshd;
-                    // multiplied by scaling to preserve resolution/precision under truncation while
-                    // displaying later on screen and fitting into neutron_window_height
-                    // double scaling = 20d;
-                    counts_values[1][counter] = (int) (round(count_speed * scaling));
-
-                    // global time_passed and count_speed are updated in GraphicalOutput(data)
-
-                    int height_1 = neutron_window_height - 1 - counts_values[1][counter];
-                    if (height_1 < 0) {
-                        height_1 = 0;
-                    }
-
-                    if (counter > 0) {
-
-                        int height_0 = neutron_window_height - 1 - counts_values[1][counter - 1];
-                        if (height_0 < 0) {
-                            height_0 = 0; // it means that the signal is out of range
-                        }
-
-                        // horizontal line
-                            for (int x = counts_values[0][counter - 1]; x <= counts_values[0][counter]; x++) {
-                                TimeBitmap.setPixel(x, height_1,
-                                        Color.argb(255, 0, 255, 0));
-                            }
-
-
-                        // single vertical line, up or down, depending
-                        if (height_0 >= height_1) {
-                            for (int y = height_1; y <= height_0; y++) {
-                                TimeBitmap.setPixel(counts_values[0][counter - 1], y,
-                                        Color.argb(255, 0, 255, 0));
-                            }
-                        } else {
-                            for (int y = height_0; y < height_1; y++) {
-                                TimeBitmap.setPixel(counts_values[0][counter - 1], y,
-                                        Color.argb(255, 0, 255, 0));
-                            }
-                        }
-
-                    }
-
-                    counter++;
-                    // 26.05.2024 Temporarily disable, assuming it will lighten up interface refresh
-                    ((ImageView) neutronView).setImageBitmap(TimeBitmap);
-
                 }
-
-                // To plot individual buffer data if detected
-
-                GraphicalOutput(data);
-
-                // events are counted after the data is displayed
-                // Check it again!!!!....
-                events_counter += events;
-                total_events_counter+= events;
-
-                // number of events per current data buffer
-                //spn.append("[").append(String.valueOf(events)).append("] ").append("");
-
-            }
-
-        }
-
-        // comment out the next line if no numerical output is necessary
-        // receiveText.append(spn);
-
-        current_Time_Millis = System.currentTimeMillis();
-        report_time_passed = current_Time_Millis - report_time_start;
-
-        // 26.05.2024
-        // commented out to redirect pulse shape output to Writer
-/*
-        if(report_time_passed>=time_stamp_step) {
-            try {
-                data_string=sdf.format(new Date((current_Time_Millis))) + " "
-                        //+ String.valueOf(report_time_passed)+" "
-                        + String.valueOf(total_events_counter)+"\n";
-                counts_writer.write(data_string);
-                //report_time_start = System.currentTimeMillis();
-                //report_time_start = time_start;
-                report_time_start=current_Time_Millis;
-                total_events_counter=0;
-            } catch (IOException e) {
-                e.printStackTrace();
+                if (now - measureStartMs >= BASELINE_MEASURE_MS) freezeBaseline(now);
             }
         }
-*/
+        skipNextQuiet = (events != 0);
 
+        // 24.11.2026 SPECTRUM: amplitude = recovery peak - Baseline. The recovery peak often falls
+        // into the packet after the event, so the peak is the max over the event packet AND the
+        // next packet; the amplitude is committed when that next packet arrives.
+        // Peaks clipped at 1023 go into the top channel (1023 - Baseline).
+        if (pendingPeak >= 0) {
+            int amplitude = Math.max(pendingPeak, maxVal) - baseline_val;
+            if (amplitude >= 0 && amplitude < mca_bins.length) {
+                mca_bins[amplitude]++;
+                mcaDirty = true;
+            }
+            pendingPeak = -1;
+        }
+        if (events != 0 && baselineFrozen) pendingPeak = maxVal;
+
+        // the packet after a drawn pulse: grey dashed continuation in the pulse's slot
+        if (pendingCont) drawContinuation(samples, nSamples);
+
+        // 24.11.2026: tail packets (after a zero hit) are ONLY recorded to the CSV (pulse shape
+        // reconstruction); they are not drawn and do not take part in the count-speed window.
+
+        if (events != 0) {
+            // Arm the next-buffer flag (CSV tail) if a zero point was detected
+            if (hasZeroPoint) captureNextBuffer = true;
+            // ZERO mode: a near-zero pulse (min <= zeroLevel) also gets its tail packet recorded
+            if (zeroOnly && minVal <= zeroLevel) captureNextBuffer = true;
+
+            // To plot individual buffer data if detected.
+            // In ZERO mode only near-zero pulses (min <= zeroLevel) are drawn.
+            // Frames now only controls the waveform plot (not the count rate).
+            boolean drawIt = !zeroOnly || minVal <= zeroLevel;
+            if (drawIt) GraphicalOutput(samples, nSamples, 0);
+            // count rate: events that passed the filter, counted from the frozen baseline on
+            if (drawIt && baselineFrozen) accEvents += events;
+
+            // events are counted after the data is displayed
+            events_counter += events;
+            session_events += events;
+        }
+
+        // 25.11.2026: the per-minute Data_*.txt file is no longer written
     }
 
-    private void GraphicalOutput(byte[] array) {
-        long time_stamp_step = 10000; // 10 sec for time stamp
+    // ---------------- 22.11.2026 session / baseline / display helpers ----------------
 
-        ImageView localView = (ImageView) getView().findViewById(R.id.graph);
+    // ZERO-mode trigger: counts runs of samples <= z; zeroRunOpen = the previous frame ended
+    // inside such a run, so a frame that starts there continues the same pulse (not counted again)
+    private boolean zeroRunOpen = false;
 
-        receiveText.setText(null);
+    private int countZeroPulses(int[] s, int n, int z) {
+        int pulses = 0;
+        boolean inRun = zeroRunOpen;
+        for (int k = 0; k < n; k++) {
+            if (s[k] <= z) {
+                if (!inRun) { pulses++; inRun = true; }
+            } else {
+                inRun = false;
+            }
+        }
+        zeroRunOpen = inRun;
+        return pulses;
+    }
 
-        // as soon as the previous max_frames have been displayed "==", we can do this
-        if (frame_count == max_frames) {
+    private void startSession(long now) {
+        zeroRunOpen = false;
+        sessionStamp = stamp.format(new Date(now));
+        sessionSuffix = "";
+        baselineFrozen = false;
+        baselineFrozenAt = "";
+        measureStartMs = 0;
+        java.util.Arrays.fill(baseHist, 0);
+        baseTotal = 0;
+        skipNextQuiet = false;
+        session_events = 0;
+        count_speed = 0.0;
+        accEvents = 0;
+        pendingPeak = -1;
+        countAccMs = 0;
+        countSegStartMs = 0;
+        histHead = 0;
+        histCount = 0;
+        secHead = 0;
+        secCount = 0;
+        lastTickEvents = 0;
+        lastTickMs = 0;
+        winEvents = 0;
+        winSec = 0;
+        java.util.Arrays.fill(mca_bins, 0);
+        mcaDirty = false;
+        drawTimeline();
+        drawSpectrum();
+    }
 
-            // at this point, we are stepping into the max_frame+1 events counting from 0
-            // so the UI will display the previous count speed
+    // 25.11.2026: USB packets per second, shown in the waveform title ("NO DATA" if connected
+    // but nothing arrives) - tells at a glance whether the instrument is sending
+    private int pktCount = 0;
+    private long pktTickMs = 0;
+    private TextView waveTitle;
 
-            // the count speed is calculated based on the max_frame number of frame with nonzero events
-            current_Time_Millis = System.currentTimeMillis();
+    private void updatePacketRate(long now) {
+        if (waveTitle == null) return;
+        if (pktTickMs == 0) { pktTickMs = now; pktCount = 0; return; }
+        long dt = now - pktTickMs;
+        if (dt < 900) return;
+        int rate = (int) Math.round(pktCount * 1000.0 / dt);
+        pktCount = 0;
+        pktTickMs = now;
+        if (!connected) {
+            waveTitle.setText("Signal waveform");
+            waveTitle.setTextColor(getResources().getColor(R.color.ink));
+        } else if (rate == 0) {
+            waveTitle.setText("Signal waveform · NO DATA");
+            waveTitle.setTextColor(0xFFB00020);
+        } else {
+            waveTitle.setText("Signal waveform · " + rate + " pkt/s");
+            waveTitle.setTextColor(getResources().getColor(R.color.ink));
+        }
+    }
 
-            // time_start keeps the value from the last frame_count == max_frames
-            time_passed = current_Time_Millis - time_start;
-            ////report_time_passed = current_Time_Millis - report_time_start;
-            count_speed = Double.valueOf(events_counter) * 1000.0d / Double.valueOf(time_passed);
-            frame_count = 0; events_counter = 0;
-            mybitmap.eraseColor(Color.BLACK); color_switch = 0;
-            // It clears the whole roll of the scrolling text
-            // receiveText.setText(null);
+    private long countingMs(long now) {
+        return countAccMs + (countSegStartMs != 0 ? now - countSegStartMs : 0);
+    }
+
+    private void stopCountSegment(long now) {
+        if (countSegStartMs != 0) {
+            countAccMs += now - countSegStartMs;
+            countSegStartMs = 0;
+        }
+    }
+
+    // every second: store this second's accepted events, compute the rate over the last
+    // Range minutes (sliding window), add it to the scrolling plot, refresh header/spectrum
+    private void onRateTick() {
+        long now = System.currentTimeMillis();
+        updatePacketRate(now);
+        if (countSegStartMs != 0) {
+            if (lastTickMs == 0 || lastTickMs < countSegStartMs) {   // first tick of a connected segment
+                lastTickMs = Math.max(countSegStartMs, now - 1000);
+            }
+            int dt = (int) Math.max(1, now - lastTickMs);
+            int de = (int) (accEvents - lastTickEvents);
+            lastTickMs = now;
+            lastTickEvents = accEvents;
+            secEvents[secHead] = de;
+            secMs[secHead] = dt;
+            secHead = (secHead + 1) % HIST_CAP;
+            if (secCount < HIST_CAP) secCount++;
+
+            // sliding window = last Range minutes (or less at the start)
+            long rangeMs = Math.max(60, time_range * 60) * 1000L;
+            long ev = 0, ms = 0;
+            for (int j = 1; j <= secCount && ms < rangeMs; j++) {
+                int idx = (secHead - j + HIST_CAP) % HIST_CAP;
+                ev += secEvents[idx];
+                ms += secMs[idx];
+            }
+            winEvents = ev;
+            winSec = ms / 1000.0;
+
+            rateHist[histHead] = winSec > 0 ? (float) (winEvents / winSec) : 0f;
+            histHead = (histHead + 1) % HIST_CAP;
+            if (histCount < HIST_CAP) histCount++;
+            drawTimeline();
+        }
+        clearWaveWindowByTime(now);
+        updateHeader();
+        if (mcaDirty) drawSpectrum();
+    }
+
+    private void freezeBaseline(long now) {
+        String mode;
+        if (baselineManual) {
+            baseline_val = baselineManualVal;
+            mode = "man";
+        } else if (baseTotal > 0) {
+            long half = baseTotal / 2, acc = 0;
+            int median = 0;
+            for (int v = 0; v < baseHist.length; v++) {
+                acc += baseHist[v];
+                if (acc > half) { median = v; break; }
+            }
+            baseline_val = median;
+            mode = "auto";
+        } else {
+            baseline_val = baselineManualVal;   // no quiet data: fall back to the default
+            mode = "def";
+        }
+        if (measureStartMs == 0) measureStartMs = now;   // marks the session as started
+        baselineFrozen = true;
+        baselineFrozenAt = logTimeFormat.format(new Date(now));
+        sessionSuffix = "_LNL" + low_noise + "_BL" + mode + baseline_val;
+
+        if (connected && countSegStartMs == 0) countSegStartMs = now;   // counting starts now
+        // Baseline known: clear the waveform plot once (removes the "measuring" label and the
+        // pulses of the unstable first seconds) and draw the lines with their values
+        if (!isDrawingPaused) {
+            clearPlot(sigCanvas);
+            frame_count = 0;
+            color_switch = 0;
+            pendingCont = false;
+            waveWinStartMs = now;
+        }
+        drawSignalGuides();
+        status("Baseline = " + baseline_val + " (" + mode
+                + (mode.equals("auto") ? ", median of " + baseTotal + " samples" : "") + ")");
+    }
+
+    private void updateHeader() {
+        if (countsView == null) return;
+        // header: rate over the sliding window (last Range minutes)
+        if (winSec > 0) {
+            countsView.setText(String.format(java.util.Locale.US, "%.3f", winEvents / winSec));
+            speedUnitsView.setText(String.format(java.util.Locale.US, "\u00B1 %.3f cps", Math.sqrt((double) winEvents) / winSec));
+        } else {
+            countsView.setText("0.000");
+            speedUnitsView.setText("cps");
+        }
+        sessionCountsView.setText("N = " + winEvents + " / " + time_range + " min");
+
+        // 25.11.2026: session start time in the header title (info block removed)
+        if (headerTitle != null && sessionStamp.length() >= 6)
+            headerTitle.setText("NEUTRON COUNTER  ·  session " + sessionStamp.substring(0, 2) + ":"
+                    + sessionStamp.substring(2, 4) + ":" + sessionStamp.substring(4, 6) + " UTC");
+    }
+
+    private void drawTimeline() {
+        clearPlot(timeCanvas);
+        int rangeSec = Math.max(60, time_range * 60);
+        int n = Math.min(histCount, rangeSec);
+        float maxRate = 0.001f;
+        for (int j = 0; j < n; j++) {
+            float v = rateHist[(histHead - n + j + HIST_CAP) % HIST_CAP];
+            if (v > maxRate) maxRate = v;
+        }
+        int h = neutron_window_height;
+        int k = 0;
+        float px = 0, py = 0;
+        for (int j = 0; j < n; j++) {
+            float v = rateHist[(histHead - n + j + HIST_CAP) % HIST_CAP];
+            float x = (float) j * width / rangeSec;
+            float y = h - 2 - v * (h - 3) * 0.8f / maxRate;
+            if (j > 0) {
+                ratePts[k++] = px; ratePts[k++] = py;
+                ratePts[k++] = x;  ratePts[k++] = y;
+            }
+            px = x; py = y;
+        }
+        if (n == 1) timeCanvas.drawPoint(px, py, timelinePaint);
+        timeCanvas.drawLines(ratePts, 0, k, timelinePaint);
+        if (axisRateMax != null) {
+            axisRateMax.setText(n == 0 ? "" : String.format(java.util.Locale.US, "%.3f cps", maxRate / 0.8f));
+        }
+        if (neutronView != null) neutronView.invalidate();
+    }
+
+    // merge ADC bins into nCh channels of SPECTRUM_ADC / nCh ADC each; amplitudes beyond the
+    // shown range (clipped peaks: 1023 - Baseline, e.g. 512) go into the LAST channel
+    private static int[] rebinSpectrum(int[] bins, int nCh) {
+        int w = SPECTRUM_ADC / nCh;
+        int[] out = new int[nCh];
+        for (int a = 0; a < bins.length; a++) out[Math.min(a, SPECTRUM_ADC - 1) / w] += bins[a];
+        return out;
+    }
+
+    private void drawSpectrum() {
+        clearPlot(mcaCanvas);
+        // 24.11.2026: spectrum is collected at 1 ADC per bin (0..511 shown), displayed merged
+        // into spectrumChannels channels of (512 / spectrumChannels) ADC each
+        int[] binned = rebinSpectrum(mca_bins, spectrumChannels);
+        int displayChannels = spectrumChannels;
+        int maxCount = 1;
+        for (int c : binned) if (c > maxCount) maxCount = c;
+
+        float barW = Math.max(1f, (float) width / displayChannels);
+        int bottom = neutron_window_height - 1;
+        for (int channel = 0; channel < displayChannels; channel++) {
+            int count = binned[channel];
+            if (count > 0) {
+                float x = (float) channel * width / displayChannels;
+                int barHeight = count * (neutron_window_height - 1) / maxCount;
+                if (barHeight >= neutron_window_height) barHeight = neutron_window_height - 1;
+                // 1 px gap between wide bars so neighbouring channels stay distinguishable
+                float w = barW >= 4 ? barW - 1 : barW;
+                mcaCanvas.drawRect(x, bottom - barHeight, x + w, bottom + 1, mcaPaint);
+            }
+        }
+        if (axisMcaMax != null) axisMcaMax.setText("max " + maxCount);
+        if (axisMcaRight != null) axisMcaRight.setText("512 ADC, " + displayChannels + " ch × " + (SPECTRUM_ADC / displayChannels));
+        if (mcaView != null) mcaView.invalidate();
+        mcaDirty = false;
+    }
+
+
+    // 22.11.2026: takes the already parsed samples; reuses Canvas/Paint/Path objects
+    // (no allocations per USB packet). Coordinates are exactly the original formulas.
+    // forcedColor != 0 overrides the blue/orange alternation (used for the pulse tail)
+    private void GraphicalOutput(int[] smp, int n, int forcedColor) {
+
+        if (frame_count >= max_frames) {
+
+            // Log the window completion event
+
+            // Resetting for the NEXT batch (max_frame + 1)
+            frame_count = 0;
+            events_counter = 0;
+            if (!isDrawingPaused) {
+                clearPlot(sigCanvas);
+            }
+            color_switch = 0;
+            waveWinStartMs = System.currentTimeMillis();
+
+            // Start the timer for the NEW batch
             time_start = System.currentTimeMillis();
-// AK 27.05.2025 seems like the block which writes the counts to Drive, not shapes from the buffer
-            if(report_time_passed>=time_stamp_step) {
-                try {
-                    data_string=sdf.format(new Date((current_Time_Millis))) + " "
-                            + String.valueOf(report_time_passed)+" "
-                            + String.valueOf(total_events_counter)+"\n";
-                    counts_writer.write(data_string);
-                    //report_time_start = System.currentTimeMillis();
-                    report_time_start = time_start;
-                    total_events_counter=0;
-                } catch (IOException e) {
-                    e.printStackTrace();
-                }
-            }
 
-
-            // want to draw low_noise line
-            int y = (int) (((double) low_noise - min) * resolution);
-            for(int x=0;x<width;x++){
-                mybitmap.setPixel(x,window_height - 1 - y,
-                        Color.argb(255, 255, 255, 255));
-            }
-
+            // 3. VISUALS: LNL (dashed grey) and Baseline (green) lines for the new frame
+            if (!isDrawingPaused) drawSignalGuides();
         }
 
-        final Runnable PLotData = new Runnable() {
-            private final char[] HEX_DIGITS = {
-                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
-            };
+        if (!isDrawingPaused) {
+            int color = forcedColor != 0 ? forcedColor
+                    : ((color_switch % 2 == 0) ? SIGNAL_A : SIGNAL_B);
+            linePaint.setColor(color);
+            markerPaint.setColor(color);
+            float markerRadius = HALF_WIDTH == 0 ? 2.5f : (float) (HALF_WIDTH * 2);
 
-            int red_color = color_switch % 2 * 255;
-            int green_color = (color_switch + 1) % 2 * 255;
+            // 24.11.2026: one pulse = one slot of width / Frames holding TWO packets:
+            // the event packet (colour, left half) + the next packet (grey dashed, right half,
+            // drawn by drawContinuation()). Points are spread evenly -> fewer Frames = wider pulses.
+            float slot = (float) width / max_frames;
+            float step = slot / (2f * n);
+            float x0 = frame_count * slot + step / 2f;
 
-            @Override
-            public void run() {
-
-                for (int i = 0; i < array.length - 1; i += 2) {
-
-                    StringBuilder signal = new StringBuilder();
-                    // I run it two times (HEX to decimal) for the same data set, need to optimize (maybe)
-                    // byte to HEX and then to decimal...could be shorter :)
-                    byte b1 = array[i];
-                    signal.append(HEX_DIGITS[(b1 >>> 4) & 0x0F]);
-                    signal.append(HEX_DIGITS[b1 & 0x0F]);
-                    byte b2 = array[i + 1];
-                    signal.append(HEX_DIGITS[(b2 >>> 4) & 0x0F]);
-                    signal.append(HEX_DIGITS[b2 & 0x0F]);
-                    int signal_decimal = Integer.parseInt(String.valueOf(signal), 16);
-
-                    // 25.05.2023
-                    // Signal output. Suppress if resource consuming
-                    // receiveText.append(String.valueOf(signal_decimal)+" ");
-
-                    // 26.05.2024
-                    // Put here FileWriter for nonzero event data
-
-                    // AK 27.08.2025 Signal Decimal Writer Should Be Here
-                   /* try {
-                        ///data_string=sdf.format(new Date((current_Time_Millis))) + " "
-                        ///        //+ String.valueOf(report_time_passed)+" "
-                        ///        + String.valueOf(total_events_counter)+"\n";
-                        counts_writer.write(String.valueOf(signal_decimal)+"\t");
-                        //report_time_start = System.currentTimeMillis();
-                        //report_time_start = time_start;
-                        ///report_time_start=current_Time_Millis;
-                        ///total_events_counter=0;
-                    } catch (IOException e) {
-                        e.printStackTrace();
-                    }*/
-
-
-
-                    int y = (int) (((double) signal_decimal - min) * resolution);
-
-                    if (y >= 0 + half_width_y && y < window_height - half_width_y) {
-
-                        // next two loops are designated to draw a fat data point
-                        for (int j = -half_width_x; j <= half_width_x; j++) {
-                            for (int k = -half_width_y; k <= half_width_y; k++) {
-
-                                mybitmap.setPixel((i / 2 + half_width_x) + half_width_x * (i / 2) + j + frame_count * frame_width,
-                                        window_height - 1 - y + k,
-                                        Color.argb(255, red_color, green_color, 0));
-
-                            }
-                        }
-
-                    }
-                }
-
-                // 10.06.2024
-                // AK 27.08.2025 Commented out in order to write counts.
-                // Otherwise it puts to many /n for this mode
-                // To put \n at the end of the buffer sequence
-                /*
-                try {
-                    counts_writer.write("\n");
-                } catch (IOException e) {
-                    e.printStackTrace();
-                }
-                */
-
-                frame_count++;
-                color_switch++;
-
-                ((ImageView) localView).setImageBitmap(mybitmap);
-                // seems does not make a bigger difference
-                //((ImageView) localView).invalidate();
-
-
+            linePath.reset();
+            for (int k = 0; k < n; k++) {
+                int y = (int) (((double) smp[k] - min) * resolution);
+                float x = x0 + k * step;
+                int yVal = window_height - 1 - y;
+                if (k == 0) linePath.moveTo(x, yVal); else linePath.lineTo(x, yVal);
             }
+            sigCanvas.drawPath(linePath, linePaint);
 
-        };
-        PLotData.run();
+            for (int k = 0; k < n; k++) {
+                int y = (int) (((double) smp[k] - min) * resolution);
+                float x = x0 + k * step;
+                sigCanvas.drawCircle(x, window_height - 1 - y, markerRadius, markerPaint);
+            }
+            localView.invalidate();
 
+            // the next packet will be drawn right after this one, in the same slot
+            contX0 = x0 + n * step;
+            contStep = step;
+            contPrevX = x0 + (n - 1) * step;
+            contPrevY = window_height - 1 - (int) (((double) smp[n - 1] - min) * resolution);
+            pendingCont = true;
+        }
+        frame_count++;
+        color_switch++;
+    }
+
+    // 24.11.2026: the waveform plot is also cleared when Range time has passed since its last
+    // clear (at low rates Frames pulses may take much longer than Range)
+    private long waveWinStartMs = 0;
+
+    private void clearWaveWindowByTime(long now) {
+        if (waveWinStartMs == 0) { waveWinStartMs = now; return; }
+        long rangeMs = Math.max(60, time_range * 60) * 1000L;
+        if (now - waveWinStartMs < rangeMs) return;
+        waveWinStartMs = now;
+        if (frame_count == 0 || isDrawingPaused) return;   // nothing drawn / plot frozen by user
+        frame_count = 0;
+        color_switch = 0;
+        pendingCont = false;
+        clearPlot(sigCanvas);
+        drawSignalGuides();
+        status("Waveform window cleared (Range " + time_range + " min passed).");
+    }
+
+    // 24.11.2026: next packet after a drawn pulse (used for the recovery peak in the spectrum),
+    // drawn as a grey dashed continuation in the same slot
+    private boolean pendingCont = false;
+    private float contX0, contStep, contPrevX, contPrevY;
+
+    private void drawContinuation(int[] smp, int n) {
+        pendingCont = false;
+        if (isDrawingPaused) return;
+        linePath.reset();
+        linePath.moveTo(contPrevX, contPrevY);   // join to the last point of the pulse
+        for (int k = 0; k < n; k++) {
+            int y = (int) (((double) smp[k] - min) * resolution);
+            linePath.lineTo(contX0 + k * contStep, window_height - 1 - y);
+        }
+        sigCanvas.drawPath(linePath, contPaint);
+        for (int k = 0; k < n; k++) {
+            int y = (int) (((double) smp[k] - min) * resolution);
+            sigCanvas.drawCircle(contX0 + k * contStep, window_height - 1 - y, 1.8f, contMarkerPaint);
+        }
+        localView.invalidate();
+    }
+
+    // 24.11.2026: LNL (dashed grey) and Baseline (green, once known) on the waveform plot.
+    // 25.11.2026: value labels at the right end of the lines (drawn only on clear, no cost);
+    // the upper line gets its label above, the lower one below, so close lines don't overlap.
+    private void drawSignalGuides() {
+        if (resolution <= 0) return;
+        float yL = (float) (window_height - 1 - (low_noise - min) * resolution);
+        sigCanvas.drawLine(0, yL, width, yL, noisePaint);
+        if (baselineFrozen || baselineManual) {
+            int bl = baselineFrozen ? baseline_val : baselineManualVal;
+            float yB = (float) (window_height - 1 - (bl - min) * resolution);
+            sigCanvas.drawLine(0, yB, width, yB, baselinePaint);
+            boolean blAbove = yB <= yL;
+            drawGuideLabel("BL " + bl + (baselineManual ? " (man)" : ""), yB, blAbove, 0xFF2E7D32);
+            drawGuideLabel("LNL " + low_noise, yL, !blAbove, 0xFF666666);
+        } else {
+            drawGuideLabel("LNL " + low_noise, yL, true, 0xFF666666);
+            drawGuideLabel("Baseline: measuring…", 0, false, 0xFF2E7D32);   // top-right corner
+        }
+        if (localView != null) localView.invalidate();
+    }
+
+    private void drawGuideLabel(String text, float yLine, boolean above, int color) {
+        if (yLine < -1 || yLine > window_height + 1) return;     // line outside the shown range
+        float ts = guideLabelPaint.getTextSize();
+        float pad = ts * 0.3f;
+        float tw = guideLabelPaint.measureText(text);
+        float x = width - tw - 2 * pad;
+        float base = above ? yLine - pad : yLine + pad + ts;
+        if (base < ts + pad) base = ts + pad;
+        if (base > window_height - pad) base = window_height - pad;
+        labelBgPaint.setColor(0xDDFFFFFF);
+        sigCanvas.drawRect(x - pad, base - ts, x + tw + pad, base + pad * 0.8f, labelBgPaint);
+        guideLabelPaint.setColor(color);
+        sigCanvas.drawText(text, x, base, guideLabelPaint);
+    }
+
+    // White background + light grid (4 horizontal, 8 vertical divisions)
+    private void clearPlot(android.graphics.Canvas c) {
+        c.drawColor(PLOT_BG);
+        int w = c.getWidth(), h = c.getHeight();
+        for (int i = 1; i < 4; i++) {
+            float y = h * i / 4f;
+            c.drawLine(0, y, w, y, gridPaint);
+        }
+        for (int i = 1; i < 8; i++) {
+            float x = w * i / 8f;
+            c.drawLine(x, 0, x, h, gridPaint);
+        }
+    }
+
+    private void setConnStatus(boolean on) {
+        if (connStatusView == null) return;
+        String label = (deviceLabel == null || deviceLabel.isEmpty()) ? "connected" : deviceLabel;
+        connStatusView.setText(on ? "\u25CF " + label : "\u25CB disconnected");
+        connStatusView.setTextColor(on ? 0xFF2E7D32 : 0xFF9E9E9E);
+    }
+
+    // 24.11.2026: "FT245R USB FIFO (FTDI)"; fallback "FTDI 0403:6001" if the device reports no name
+    private String deviceLabel = "";
+
+    private String describeDevice(UsbSerialDriver driver) {
+        UsbDevice d = driver.getDevice();
+        String chip = driver.getClass().getSimpleName().replace("SerialDriver", "");
+        if (chip.equalsIgnoreCase("Ftdi")) chip = "FTDI";
+        String product = null;
+        try {
+            product = d.getProductName();   // API 21+, needs USB permission (granted by now)
+        } catch (Exception ignored) {}
+        if (product != null && !product.trim().isEmpty()) {
+            return product.trim() + " (" + chip + ")";
+        }
+        return String.format(java.util.Locale.US, "%s %04X:%04X", chip, d.getVendorId(), d.getProductId());
     }
 
     void status(String str) {
-        SpannableStringBuilder spn = new SpannableStringBuilder(str + '\n');
-        spn.setSpan(new ForegroundColorSpan(getResources().getColor(R.color.colorStatusText)), 0, spn.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-        receiveText.append(spn);
+        String timestamp = logTimeFormat.format(new Date());
+        String currentText = receiveText.getText().toString().trim();
+
+        String previousLine = "";
+        if (!currentText.isEmpty()) {
+            String[] lines = currentText.split("\n");
+            // Capture only the very last message shown on screen
+            previousLine = lines[lines.length - 1];
+        }
+
+        String newLine = "[" + timestamp + " UTC] " + str;
+
+        if (previousLine.isEmpty()) {
+            receiveText.setText(newLine);
+        } else {
+            receiveText.setText(previousLine + "\n" + newLine);
+        }
     }
 
+
+    // 25.11.2026: screenshot of the whole app window, re-rendered at 2x (text and lines sharp,
+    // plot bitmaps scaled). Saved as Documents/NeutronMonitor/Screen_<time><session>.png.
+    // The phone's own status bar is not included (that would need a system capture prompt).
+    private void saveScreenshot() {
+        try {
+            View root = requireActivity().getWindow().getDecorView().getRootView();
+            int w = root.getWidth(), h = root.getHeight();
+            if (w <= 0 || h <= 0) return;
+            final float scale = 2f;
+            final Bitmap shot = Bitmap.createBitmap((int) (w * scale), (int) (h * scale), Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(shot);
+            c.drawColor(Color.WHITE);
+            c.scale(scale, scale);
+            root.draw(c);
+            final File f = new File(CountsData, "Screen_" + stamp.format(new Date()) + sessionSuffix + ".png");
+            status("Screenshot: " + f.getName());
+            diskExecutor.execute(() -> {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    shot.compress(Bitmap.CompressFormat.PNG, 100, out);
+                    if (getContext() != null)
+                        MediaScannerConnection.scanFile(getContext(), new String[]{f.getAbsolutePath()}, null, null);
+                } catch (IOException e) {
+                    e.printStackTrace();
+                } finally {
+                    shot.recycle();
+                }
+            });
+        } catch (Throwable t) {   // e.g. OutOfMemoryError on a very small phone: never break logging
+            status("Screenshot failed: " + t.getMessage());
+        }
+    }
 
     private enum UsbPermission {Unknown, Requested, Granted, Denied}
 
-    class ControlLines {
-        private static final int refreshInterval = 200; // msec
+    // Runs on diskExecutor. fileSuffix = session suffix + recording mode (e.g. "_ZEROle5");
+    // when the mode changes, the current file is closed and a new one is opened.
+    private String openWaveSuffix = null;
 
-        private final Runnable runnable;
-        private final ToggleButton rtsBtn, ctsBtn, dtrBtn, dsrBtn, cdBtn, riBtn;
-
-        ControlLines(View view) {
-            runnable = this::run; // w/o explicit Runnable, a new lambda would be created on each postDelayed, which would not be found again by removeCallbacks
-
-            rtsBtn = view.findViewById(R.id.controlLineRts);
-            ctsBtn = view.findViewById(R.id.controlLineCts);
-            dtrBtn = view.findViewById(R.id.controlLineDtr);
-            dsrBtn = view.findViewById(R.id.controlLineDsr);
-            cdBtn = view.findViewById(R.id.controlLineCd);
-            riBtn = view.findViewById(R.id.controlLineRi);
-            rtsBtn.setOnClickListener(this::toggle);
-            dtrBtn.setOnClickListener(this::toggle);
-        }
-
-        private void toggle(View v) {
-            ToggleButton btn = (ToggleButton) v;
-            if (!connected) {
-                btn.setChecked(!btn.isChecked());
-                Toast.makeText(getActivity(), "not connected", Toast.LENGTH_SHORT).show();
-                return;
+    private void writeWaveformToFile(long timestamp, byte[] array, String fileSuffix) {
+        try {
+            if (waveforms_writer != null && !fileSuffix.equals(openWaveSuffix)) {
+                waveforms_writer.flush();
+                waveforms_writer.close();
+                waveforms_writer = null;
+                if (getContext() != null && WaveformsDataFile != null)
+                    MediaScannerConnection.scanFile(getContext(), new String[]{WaveformsDataFile.getAbsolutePath()}, null, null);
             }
-            String ctrl = "";
-            try {
-                if (btn.equals(rtsBtn)) {
-                    ctrl = "RTS";
-                    usbSerialPort.setRTS(btn.isChecked());
+            // Lazy initialization: Only create the file when the first trigger is captured
+            if (waveforms_writer == null) {
+                openWaveSuffix = fileSuffix;
+                String wave_file_name = "Waveforms_" + stampDisk.format(new Date(timestamp)) + fileSuffix + ".csv";
+                WaveformsDataFile = new File(CountsData, wave_file_name);
+                waveforms_writer = new BufferedWriter(new FileWriter(WaveformsDataFile, true), 64 * 1024);
+
+                // Write CSV Column Header: Timestamp, P0, P1, ... P30
+                StringBuilder header = new StringBuilder("Timestamp");
+                for (int i = 0; i < 31; i++) {
+                    header.append(",P").append(i);
                 }
-                if (btn.equals(dtrBtn)) {
-                    ctrl = "DTR";
-                    usbSerialPort.setDTR(btn.isChecked());
+                header.append("\n");
+                waveforms_writer.write(header.toString());
+                waveforms_writer.flush();
+
+                if (getContext() != null) {
+                    MediaScannerConnection.scanFile(getContext(),
+                            new String[]{WaveformsDataFile.getAbsolutePath()}, null, null);
                 }
-            } catch (IOException e) {
-                status("set" + ctrl + "() failed: " + e.getMessage());
             }
-        }
 
-        private void run() {
-            if (!connected)
-                return;
-            try {
-                EnumSet<UsbSerialPort.ControlLine> controlLines = usbSerialPort.getControlLines();
-                rtsBtn.setChecked(controlLines.contains(UsbSerialPort.ControlLine.RTS));
-                ctsBtn.setChecked(controlLines.contains(UsbSerialPort.ControlLine.CTS));
-                dtrBtn.setChecked(controlLines.contains(UsbSerialPort.ControlLine.DTR));
-                dsrBtn.setChecked(controlLines.contains(UsbSerialPort.ControlLine.DSR));
-                cdBtn.setChecked(controlLines.contains(UsbSerialPort.ControlLine.CD));
-                riBtn.setChecked(controlLines.contains(UsbSerialPort.ControlLine.RI));
-                mainLooper.postDelayed(runnable, refreshInterval);
-
-
-            } catch (IOException e) {
-                status("getControlLines() failed: " + e.getMessage() + " -> stopped control line refresh");
+            // Convert and format the 31 points as comma-separated values
+            StringBuilder sb = new StringBuilder();
+            sb.append(sdfDisk.format(new Date(timestamp))); // UTC formatted date (disk-thread formatter)
+            for (int i = 0; i < array.length - 1; i += 2) {
+                int highByte = array[i] & 0xFF;
+                int lowByte = array[i + 1] & 0xFF;
+                int val = (highByte << 8) | lowByte;
+                sb.append(",").append(val);
             }
-        }
+            sb.append("\n");
 
-        void start() {
-            if (!connected)
-                return;
-            try {
-                EnumSet<UsbSerialPort.ControlLine> controlLines = usbSerialPort.getSupportedControlLines();
-                if (!controlLines.contains(UsbSerialPort.ControlLine.RTS))
-                    rtsBtn.setVisibility(View.INVISIBLE);
-                if (!controlLines.contains(UsbSerialPort.ControlLine.CTS))
-                    ctsBtn.setVisibility(View.INVISIBLE);
-                if (!controlLines.contains(UsbSerialPort.ControlLine.DTR))
-                    dtrBtn.setVisibility(View.INVISIBLE);
-                if (!controlLines.contains(UsbSerialPort.ControlLine.DSR))
-                    dsrBtn.setVisibility(View.INVISIBLE);
-                if (!controlLines.contains(UsbSerialPort.ControlLine.CD))
-                    cdBtn.setVisibility(View.INVISIBLE);
-                if (!controlLines.contains(UsbSerialPort.ControlLine.RI))
-                    riBtn.setVisibility(View.INVISIBLE);
-                run();
-            } catch (IOException e) {
-                Toast.makeText(getActivity(), "getSupportedControlLines() failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            waveforms_writer.write(sb.toString());
+            // 22.11.2026: flush at most once per second instead of after every event
+            long now = System.currentTimeMillis();
+            if (now - lastWaveFlush >= 1000) {
+                waveforms_writer.flush();
+                lastWaveFlush = now;
             }
-        }
 
-        void stop() {
-            mainLooper.removeCallbacks(runnable);
-            rtsBtn.setChecked(false);
-            ctsBtn.setChecked(false);
-            dtrBtn.setChecked(false);
-            dsrBtn.setChecked(false);
-            cdBtn.setChecked(false);
-            riBtn.setChecked(false);
+        } catch (IOException e) {
+            e.printStackTrace();
         }
     }
+
+    // applySessionParams = true: also LNL, Baseline mode and Range (new session only)
+    private boolean refreshParametersSafely(boolean applySessionParams) {
+        View v = getView();
+        if (v == null) return false;
+
+        try {
+            // Read UI values
+            double t_min = Double.parseDouble(((EditText) v.findViewById(R.id.MinValue)).getText().toString());
+            double t_max = Double.parseDouble(((EditText) v.findViewById(R.id.MaxValue)).getText().toString());
+            int t_low = (int) Double.parseDouble(((EditText) v.findViewById(R.id.NoiseLowValue)).getText().toString());
+            int t_range = time_range;   // set by the Range button
+
+            // Frames = pulses per screen (each slot = pulse + next packet), 1..MAX_FRAMES;
+            // empty field = default
+            String fs = ((EditText) v.findViewById(R.id.FramesValue)).getText().toString().trim();
+            int t_frames = fs.isEmpty() ? DEF_FRAMES : Integer.parseInt(fs);
+            if (t_frames < 1 || t_frames > MAX_FRAMES) return false;
+
+            // Baseline: empty or "auto" -> automatic (median), otherwise a manual value
+            String bs = ((EditText) v.findViewById(R.id.BaselineValue)).getText().toString().trim();
+            boolean t_manual = !(bs.isEmpty() || bs.equalsIgnoreCase("auto"));
+            int t_base = t_manual ? (int) Double.parseDouble(bs) : baselineManualVal;
+
+            // Unified Validation Pool
+            // 24.11.2026: LNL may be below the display Min (ZERO mode sets LNL close to 0)
+            if (t_max <= t_min || t_low < 0 || t_low > t_max) return false;
+            if (t_manual && (t_base <= t_min || t_base > t_max)) return false;
+
+            // ATOMIC COMMIT: Values are only applied if validation passes
+            min = t_min; max = t_max;
+            if (applySessionParams) {
+                low_noise = t_low;
+                time_range = t_range;
+                baselineManual = t_manual;
+                if (t_manual) baselineManualVal = t_base;
+            }
+
+            // Recalculate Geometry using the fixed HALF_WIDTH constant
+            resolution = (double) window_height / (max - min);
+
+            // Calculate the exact physical width of the 31-point frame
+            frame_width = 30 * (HALF_WIDTH + 1);
+
+            // Frames per window (display only, applied on resume and SAVE & RESTART)
+            max_frames = t_frames;
+            drawSignalGuides();
+
+            // 22.11.2026 axis labels
+            if (axisSigMax != null) {
+                axisSigMax.setText(String.valueOf((int) max));
+                axisSigMin.setText(String.valueOf((int) min));
+                axisRateRange.setText("last " + time_range + " min");
+                updateHeader();
+            }
+
+            return true;
+
+        } catch (Exception e) {
+            return false; // Abort refresh on any parsing error
+        }
+    }
+
 }

@@ -7,6 +7,21 @@
         <item>57600</item>
         <item>115200</item>
     </string-array>
+    <!-- 22.11.2026 count-rate plot range presets, minutes -->
+    <string-array name="range_minutes">
+        <item>2</item>
+        <item>10</item>
+        <item>30</item>
+        <item>60</item>
+    </string-array>
+    <!-- 24.11.2026 spectrum display channels (1 channel = 512 / N ADC counts) -->
+    <string-array name="spectrum_channels">
+        <item>512</item>
+        <item>256</item>
+        <item>128</item>
+        <item>64</item>
+        <item>32</item>
+    </string-array>
     <string-array name="read_modes">
         <item>event: SerialInputOutputManager.onNewData()</item>
         <item>direct: UsbSerialPort.read()</item>

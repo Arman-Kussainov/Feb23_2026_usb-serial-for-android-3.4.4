@@ -1,447 +1,325 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 22.11.2026 New light "print" layout: header with count rate, three plots with axis labels,
+     settings moved to a collapsible panel, buttons in a bottom bar.
+     All view IDs used by TerminalFragment are kept. -->
 <LinearLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/MyFragment"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/screenBg"
     android:orientation="vertical"
     android:keepScreenOn="true">
 
+    <!-- ===== Header ===== -->
     <LinearLayout
-        android:id="@+id/AllButtons"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <ToggleButton
-            android:id="@+id/controlLineRts"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48sp"
-            android:textOff="RTS"
-            android:textOn="RTS"
-            android:visibility="invisible"/>
-
-        <ToggleButton
-            android:id="@+id/controlLineCts"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48sp"
-            android:clickable="false"
-            android:textColor="@android:color/secondary_text_dark"
-            android:textOff="CTS"
-            android:textOn="CTS"
-            android:visibility="invisible"/>
-
-        <View
-            android:layout_height="match_parent"
-            android:layout_width="6dp" />
-
-        <ToggleButton
-            android:id="@+id/controlLineDtr"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48sp"
-            android:textOff="DTR"
-            android:textOn="DTR"
-            android:visibility="invisible"/>
-
-        <ToggleButton
-            android:id="@+id/controlLineDsr"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:clickable="false"
-            android:minWidth="48sp"
-            android:textColor="@android:color/secondary_text_dark"
-            android:textOff="DSR"
-            android:textOn="DSR"
-            android:visibility="invisible"/>
-
-        <View
-            android:layout_height="match_parent"
-            android:layout_width="6dp" />
-
-        <ToggleButton
-            android:id="@+id/controlLineCd"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:clickable="false"
-            android:minWidth="48sp"
-            android:textColor="@android:color/secondary_text_dark"
-            android:textOff="CD"
-            android:textOn="CD"
-            android:visibility="invisible"/>
-
-        <ToggleButton
-            android:id="@+id/controlLineRi"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48sp"
-            android:clickable="false"
-            android:textColor="@android:color/secondary_text_dark"
-            android:textOff="RI"
-            android:textOn="RI"
-            android:visibility="invisible"/>
-
-
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/MyTitle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_weight="0"
-        android:text="Neutron Events Counter v.1.0"
-        android:textAlignment="center"
-        android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-        android:textColor="@android:color/background_light"
-        android:textSize="16sp"
-        android:textStyle="bold"
-        android:typeface="monospace" />
-
-
-    <View
-        android:layout_width="match_parent"
-        android:background="?android:attr/listDivider"
-        android:layout_height="2dp" />
-
-    <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:gravity="center_horizontal"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/Min"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Min:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textColor="@color/colorRecieveText"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <EditText
-            android:id="@+id/MinValue"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
-
-        <TextView
-            android:id="@+id/Max"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Max:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textColor="@color/colorRecieveText"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <EditText
-            android:id="@+id/MaxValue"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
-
-        <TextView
-            android:id="@+id/Thickness"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Thk:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textColor="@color/colorRecieveText"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <EditText
-            android:id="@+id/ThicknessValue"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
-
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:gravity="center_horizontal"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/noise_low"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Noise Levels, Low:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textColor="@color/colorRecieveText"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <EditText
-            android:id="@+id/NoiseLowValue"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
-
-        <TextView
-            android:id="@+id/noise_high"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="High:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textColor="@color/colorRecieveText"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <EditText
-            android:id="@+id/NoiseHighValue"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
-
-    </LinearLayout>
-
-
-    <ImageView
-        android:id="@+id/graph"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:srcCompat="@android:drawable/ic_menu_myplaces" />
+        android:background="@color/plotBg"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="4dp">
 
-    <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:gravity="center_horizontal"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/RangeToDisplay"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Range:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/colorRecieveText"
-            />
+            android:orientation="horizontal">
 
-        <EditText
-            android:id="@+id/DisplayedRangeInMinutes"
-            android:layout_width="wrap_content"
+            <TextView
+                android:id="@+id/header_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="NEUTRON COUNTER"
+                android:textColor="@color/inkMuted"
+                android:textSize="12sp"
+                android:letterSpacing="0.08"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/conn_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="○ disconnected"
+                android:textColor="@color/inkMuted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
+            android:baselineAligned="true"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/Minutes"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="min. "
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/colorRecieveText"/>
+            <TextView
+                android:id="@+id/DisplayedCountSpeed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0.000"
+                android:textColor="@color/ink"
+                android:textSize="30sp"
+                android:textStyle="bold"
+                android:fontFamily="monospace" />
 
-        <TextView
-            android:id="@+id/Scaling"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Scaling:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/colorRecieveText"
-            />
+            <TextView
+                android:id="@+id/SpeedUnits"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:text="counts/s"
+                android:textColor="@color/inkMuted"
+                android:textSize="14sp" />
 
-        <EditText
-            android:id="@+id/DisplayedScaling"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:ems="2"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/DataField"
-            android:backgroundTint="@color/colorRecieveText"/>
-
+            <TextView
+                android:id="@+id/session_counts"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="N = 0"
+                android:textColor="@color/ink"
+                android:textSize="16sp"
+                android:fontFamily="monospace" />
+        </LinearLayout>
     </LinearLayout>
 
+    <!-- ===== Plots ===== -->
     <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:gravity="center_horizontal"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/CountSpeed"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="Count speed:"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/colorRecieveText"
-            />
-
-        <EditText
-            android:id="@+id/DisplayedCountSpeed"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:backgroundTint="@color/colorRecieveText"
-            android:ems="4"
-            android:gravity="center_horizontal"
-            android:inputType="number"
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textColor="@color/DataField"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace" />
-
-        <TextView
-            android:id="@+id/SpeedUnits"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_weight="0"
-            android:text="counts/second "
-            android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:typeface="monospace"
-            android:textColor="@color/colorRecieveText"/>
-
-    </LinearLayout>
-
-
-    <ImageView
-        android:id="@+id/time_graph"
         android:layout_width="match_parent"
-        android:layout_height="fill_parent"
-        android:fadingEdge="horizontal|vertical"
-        android:scaleType="fitXY"
-        app:srcCompat="@android:drawable/ic_menu_myplaces" />
-
-    <TextView
-        android:id="@+id/receive_text"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="0dp"
         android:layout_weight="1"
-        android:freezesText="false"
-        android:gravity="top|end"
-        android:scrollbars="vertical"
-        android:textAppearance="@style/TextAppearance.AppCompat.Medium"
-        android:textColor="@color/colorRecieveText"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        android:typeface="monospace"
-        app:autoSizeTextType="none" />
+        android:orientation="vertical">
 
-    <Button
-        android:id="@+id/receive_btn"
+        <!-- Signal -->
+        <!-- 25.11.2026: FREEZE moved here (compact, right end of the title row) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/wave_title"
+                style="@style/PlotTitle"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="Signal waveform" />
+
+            <Button
+                android:id="@+id/pause_btn"
+                style="@style/TitleButton"
+                android:backgroundTint="#1F4E9C"
+                android:text="FREEZE" />
+        </LinearLayout>
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/plotFrame"
+            android:padding="1dp">
+
+            <com.github.chrisbanes.photoview.PhotoView
+                android:id="@+id/graph"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:adjustViewBounds="true"
+                android:background="@color/plotBg" />
+
+            <TextView
+                android:id="@+id/axis_sig_max"
+                style="@style/AxisLabel"
+                android:layout_gravity="top|start" />
+            <TextView
+                android:id="@+id/axis_sig_min"
+                style="@style/AxisLabel"
+                android:layout_gravity="bottom|start" />
+        </FrameLayout>
+
+        <!-- Count rate -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                style="@style/PlotTitle"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="Count rate vs time" />
+
+            <Button
+                android:id="@+id/range_btn"
+                style="@style/TitleButton"
+                android:backgroundTint="#1F4E9C"
+                android:text="2 min" />
+        </LinearLayout>
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/plotFrame"
+            android:padding="1dp">
+
+            <ImageView
+                android:id="@+id/time_graph"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:adjustViewBounds="true"
+                android:scaleType="fitXY"
+                android:background="@color/plotBg" />
+
+            <TextView
+                android:id="@+id/axis_rate_max"
+                style="@style/AxisLabel"
+                android:layout_gravity="top|start" />
+            <TextView
+                style="@style/AxisLabel"
+                android:layout_gravity="bottom|start"
+                android:text="0" />
+            <TextView
+                android:id="@+id/axis_rate_range"
+                style="@style/AxisLabel"
+                android:layout_gravity="bottom|end" />
+        </FrameLayout>
+
+        <!-- Spectrum -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                style="@style/PlotTitle"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="Pulse-height spectrum (recovery peak − baseline)" />
+
+            <Button
+                android:id="@+id/channels_btn"
+                style="@style/TitleButton"
+                android:backgroundTint="#D55E00"
+                android:text="512 ch" />
+        </LinearLayout>
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/plotFrame"
+            android:padding="1dp">
+
+            <ImageView
+                android:id="@+id/mca_graph"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:adjustViewBounds="true"
+                android:scaleType="fitXY"
+                android:background="@color/plotBg" />
+
+            <TextView
+                android:id="@+id/axis_mca_max"
+                style="@style/AxisLabel"
+                android:layout_gravity="top|start" />
+            <TextView
+                style="@style/AxisLabel"
+                android:layout_gravity="bottom|start"
+                android:text="0" />
+            <TextView
+                android:id="@+id/axis_mca_right"
+                style="@style/AxisLabel"
+                android:layout_gravity="bottom|end"
+                android:text="512 ADC" />
+        </FrameLayout>
+
+        <!-- Status log (last two messages) -->
+        <TextView
+            android:id="@+id/receive_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="4dp"
+            android:gravity="bottom|start"
+            android:maxLines="2"
+            android:scrollbars="vertical"
+            android:paddingBottom="6dp"
+            android:textColor="@color/inkMuted"
+            android:textSize="13sp"
+            android:fontFamily="monospace" />
+    </LinearLayout>
+
+    <!-- ===== Settings panel (hidden by default) ===== -->
+    <LinearLayout
+        android:id="@+id/settings_panel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Read" />
+        android:background="@color/panelBg"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
 
-    <View
-        android:layout_width="match_parent"
-        android:background="?android:attr/listDivider"
-        android:layout_height="2dp" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
 
+            <TextView style="@style/SettingLabel" android:text="Min" />
+            <EditText android:id="@+id/MinValue" style="@style/SettingField" />
+            <TextView style="@style/SettingLabel" android:text="Max" />
+            <EditText android:id="@+id/MaxValue" style="@style/SettingField" />
+            <TextView style="@style/SettingLabel" android:text="Zero ≤" />
+            <EditText android:id="@+id/ZeroLevelValue" style="@style/SettingField" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView style="@style/SettingLabel" android:text="LNL" />
+            <EditText android:id="@+id/NoiseLowValue" style="@style/SettingField" />
+            <TextView style="@style/SettingLabel" android:text="Baseline" />
+            <EditText android:id="@+id/BaselineValue" style="@style/SettingField" />
+            <TextView style="@style/SettingLabel" android:text="Frames" />
+            <EditText android:id="@+id/FramesValue" style="@style/SettingField" />
+        </LinearLayout>
+
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Values apply with SAVE &amp; RESTART. Baseline empty = auto (median of first 10 s). Zero ≤ is used by ZERO ON. Range and channels: buttons above the plots."
+            android:textColor="@color/inkMuted"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- ===== Bottom bar ===== -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal">
+        android:background="@color/plotBg"
+        android:orientation="horizontal"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp">
 
-        <EditText
-            android:id="@+id/send_text"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:inputType="text|textNoSuggestions"
-            android:singleLine="true" />
+        <Button
+            android:id="@+id/settings_btn"
+            style="@style/BarButton"
+            android:backgroundTint="#757575"
+            android:text="⚙ SET" />
 
-        <ImageButton
-            android:id="@+id/send_btn"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            app:srcCompat="@drawable/ic_send_white_24dp" />
+        <Button
+            android:id="@+id/stop_btn"
+            style="@style/BarButton"
+            android:layout_weight="1.3"
+            android:backgroundTint="#1A1A1A"
+            android:text="SAVE &amp; RESTART" />
+
+
+        <Button
+            android:id="@+id/zero_btn"
+            style="@style/BarButton"
+            android:backgroundTint="#757575"
+            android:text="ZERO OFF" />
     </LinearLayout>
-
 </LinearLayout>
-

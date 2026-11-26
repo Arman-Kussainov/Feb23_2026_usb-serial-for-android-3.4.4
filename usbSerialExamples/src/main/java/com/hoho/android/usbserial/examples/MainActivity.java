@@ -1,3 +1,15 @@
+/*
+ * Neutron Counter - Android app for a neutron detector with an FTDI USB interface.
+ * Copyright (c) 2022-2026 Arman Kussainov
+ *
+ * Based on the example app of usb-serial-for-android
+ * (https://github.com/mik3y/usb-serial-for-android):
+ *   Copyright (c) 2011-2013 Google Inc.
+ *   Copyright (c) 2013 Mike Wakerly
+ *
+ * Licensed under the MIT License, see LICENSE.txt in the project root.
+ */
+
 package com.hoho.android.usbserial.examples;
 
 import android.Manifest;

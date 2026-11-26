@@ -1,12 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#000000</color>
-    <color name="colorPrimaryDark">#000000</color>
-    <color name="colorAccent">#D8E33B</color>
+    <!-- 22.11.2026 light "print" palette -->
+    <color name="colorPrimary">#FFFFFF</color>
+    <color name="colorPrimaryDark">#333333</color>
+    <color name="colorAccent">#1F4E9C</color>
 
-    <color name="DataField">#EEFE0B</color>
+    <color name="DataField">#1A1A1A</color>
 
-    <color name="colorRecieveText">#00FF00</color>
+    <color name="colorRecieveText">#1F4E9C</color>
     <color name="colorSendText">#82CAFF</color>
     <color name="colorStatusText">#FFDB58</color>
+
+    <color name="screenBg">#F4F4F4</color>
+    <color name="plotBg">#FFFFFF</color>
+    <color name="plotFrame">#BDBDBD</color>
+    <color name="panelBg">#ECEFF4</color>
+    <color name="ink">#1A1A1A</color>
+    <color name="inkMuted">#666666</color>
 </resources>

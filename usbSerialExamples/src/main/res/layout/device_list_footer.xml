@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Start page (below the device list): app notes, short guide, copyright and licenses.
+     Copyright (c) 2022-2026 Arman Kussainov, MIT License. -->
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#ECEFF4"
+        android:padding="12dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Neutron Counter v3.0  (November 2026)"
+            android:textColor="#1F4E9C"
+            android:textStyle="bold"
+            android:textSize="15sp"
+            android:layout_marginBottom="2dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Neutron detector readout via FTDI USB (FT245R)"
+            android:textColor="#666666"
+            android:textSize="12sp"
+            android:layout_marginBottom="10dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="How to use"
+            android:textColor="#1A1A1A"
+            android:textStyle="bold"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:textColor="#333333"
+            android:textSize="12sp"
+            android:text="1. Connect the instrument via OTG and allow USB access.\n2. The first ~10 s the baseline is measured (median of quiet samples); then counting, the spectrum and recording start.\n3. The waveform title shows USB packets/s (red NO DATA = nothing arrives).\n4. SAVE &amp; RESTART: screenshot of the finished session, closes the waveform file, starts a new session with the ⚙ settings.\n5. ZERO: only pulses reaching ~0 (LNL = Zero level, display 0…1023).\n6. Range / channels buttons above the plots: tap = next value.\n7. FREEZE stops drawing only; counting and recording go on." />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="What is measured"
+            android:textColor="#1A1A1A"
+            android:textStyle="bold"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:textColor="#333333"
+            android:textSize="12sp"
+            android:text="• Count rate: events in the last Range minutes / time, ± √N / t.\n• Spectrum: recovery peak − baseline (event packet + next packet); clipped peaks in the last channel.\n• Waveforms_*.csv: every event packet + the next packet (tail), UTC time; files in Documents/NeutronMonitor." />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Copyright and licenses"
+            android:textColor="#1A1A1A"
+            android:textStyle="bold"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="#333333"
+            android:textSize="11sp"
+            android:text="© 2022–2026 Arman Kussainov. MIT License.\n\nUSB drivers: usb-serial-for-android (github.com/mik3y/usb-serial-for-android), © 2011–2013 Google Inc., © 2013 Mike Wakerly and contributors, MIT License.\nHexDump: © 2006 The Android Open Source Project, Apache License 2.0 (modified).\nPhotoView: © 2018 Chris Banes, Apache License 2.0.\nAndroidX / Material Components: Apache License 2.0." />
+    </LinearLayout>
+</LinearLayout>

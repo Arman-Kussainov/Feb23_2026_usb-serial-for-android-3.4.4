@@ -12,6 +12,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified 2022-2026 by Arman Kussainov: added returnCounts() (neutron event
+ * detection in the ADC stream) and bitwise sample decoding.
  */
 
 package com.hoho.android.usbserial.util;
@@ -60,34 +63,9 @@ public class HexDump {
 
         for (int i = offset; i < offset + length - 1; i += 2) {
 
-            StringBuilder signal = new StringBuilder();
-
-            //if (lineIndex == line.length) {
-                //for (int j = 0; j < line.length; j++) {
-                //    if (line[j] > ' ' && line[j] < '~') {
-                //        result.append(new String(line, j, 1));
-                //        //result.append(String.valueOf(j));
-                //   } else {
-                //        result.append(".");
-                //    }
-                //}
-                //result.append("\n");
-                //lineIndex = 0;
-            //}
-
-            byte b = array[i];
-            //result.append(HEX_DIGITS[(b >>> 4) & 0x0F]);
-            //result.append(HEX_DIGITS[b & 0x0F]);
-
-            byte b1 = array[i];
-            signal.append(HEX_DIGITS[(b1 >>> 4) & 0x0F]);
-            signal.append(HEX_DIGITS[b1 & 0x0F]);
-
-            byte b2 = array[i + 1];
-            signal.append(HEX_DIGITS[(b2 >>> 4) & 0x0F]);
-            signal.append(HEX_DIGITS[b2 & 0x0F]);
-
-            int signal_decimal = Integer.parseInt(String.valueOf(signal), 16);
+            int highByte = array[i] & 0xFF;    // Treat first byte as unsigned
+            int lowByte = array[i + 1] & 0xFF; // Treat second byte as unsigned
+            int signal_decimal = (highByte << 8) | lowByte; // Shift high byte left and join them
 
             result.append(String.valueOf(" "+signal_decimal));
 
@@ -147,36 +125,20 @@ public class HexDump {
     public static int returnCounts(byte[] array, int low_noise) {
         return returnCounts(array, 0, array.length, low_noise);}
 
-     public static int returnCounts(byte[] array, int offset, int length, int low_noise) {
+    public static int returnCounts(byte[] array, int offset, int length, int low_noise) {
 
         int consecutive_points = 3;
         int up_counter = 0;
 
-        //int low_noise = 509;
-        int high_noise = 513;
         int up_value = 0; // to detect second half of the first rise
         int hit=0; // whether or not, at least one neutron, was detected
 
-        StringBuilder result = new StringBuilder();
-
         for (int i = offset; i < offset + length - 1; i += 2) {
 
-            StringBuilder signal = new StringBuilder();
-
-            byte b = array[i];
-
-            byte b1 = array[i];
-            signal.append(HEX_DIGITS[(b1 >>> 4) & 0x0F]);
-            signal.append(HEX_DIGITS[b1 & 0x0F]);
-
-            byte b2 = array[i + 1];
-            signal.append(HEX_DIGITS[(b2 >>> 4) & 0x0F]);
-            signal.append(HEX_DIGITS[b2 & 0x0F]);
-
-            int signal_decimal = Integer.parseInt(String.valueOf(signal), 16);
-
-            //result.append(String.valueOf(" "+signal_decimal));
-
+            // Zero-allocation, high-speed bitwise byte concatenation
+            int highByte = array[i] & 0xFF;
+            int lowByte = array[i + 1] & 0xFF;
+            int signal_decimal = (highByte << 8) | lowByte;
 
             // 03.06.2022
             // signal has 1) VERY fast fall in sig; 2) fast rise below and 3) slower rise above noise level;
@@ -187,7 +149,7 @@ public class HexDump {
 
             // algorithm is designed to work within the single data burst
             // 62 bytes-> 31 data points for this particular device
-            if (signal_decimal<low_noise ) {
+            if (signal_decimal < low_noise) {
 
                 // looking for up movements below noise level
                 // redefining the up_value in the process
@@ -196,7 +158,6 @@ public class HexDump {
                 if (signal_decimal >= up_value) {
 
                     up_value = signal_decimal;
-                    //result.append("^");
                     up_counter++;
 
                     if (up_counter >= consecutive_points) {
@@ -204,7 +165,6 @@ public class HexDump {
                         // so the same, but long, rise will not be counted as multiple hits
                         // I need to write a lab manual for this device ))
                         up_counter = -100;
-                        //result.append(" neutron ");
                         hit++;
                     }
 
@@ -216,7 +176,6 @@ public class HexDump {
                     // this way I can rise the up_value I'm testing the signal about to something different from 0
                     // and not smthng about the noise level
                     up_value = signal_decimal;
-                    //result.append("v");
                 }
             }
         }
