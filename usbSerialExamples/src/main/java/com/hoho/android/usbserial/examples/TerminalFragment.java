@@ -333,10 +333,36 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         updateHeader();
         mainLooper.removeCallbacks(rateTick);
         mainLooper.postDelayed(rateTick, 1000);
+        onUserActivity();   // full brightness now, dim after DIM_AFTER_MS without touches
+    }
+
+    // 27.11.2026: battery saving - the screen (55 % of the drain on the Meizu) is dimmed to the
+    // minimum after 30 s without a touch; any touch restores it. Only this app's window is
+    // affected, the system brightness setting is not changed. Acquisition is not affected.
+    private static final long DIM_AFTER_MS = 30000;
+    private static final float DIM_LEVEL = 0.01f;
+    private boolean dimmed = false;
+    private final Runnable dimScreen = () -> setWindowBrightness(DIM_LEVEL);
+
+    void onUserActivity() {
+        mainLooper.removeCallbacks(dimScreen);
+        if (dimmed) setWindowBrightness(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+        if (isResumed()) mainLooper.postDelayed(dimScreen, DIM_AFTER_MS);
+    }
+
+    private void setWindowBrightness(float level) {
+        if (getActivity() == null) return;
+        android.view.Window w = getActivity().getWindow();
+        android.view.WindowManager.LayoutParams lp = w.getAttributes();
+        lp.screenBrightness = level;
+        w.setAttributes(lp);
+        dimmed = level >= 0;
     }
 
     @Override
     public void onPause() {
+        mainLooper.removeCallbacks(dimScreen);
+        if (dimmed) setWindowBrightness(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
         mainLooper.removeCallbacks(rateTick);
         if (connected) {
             status("disconnected");

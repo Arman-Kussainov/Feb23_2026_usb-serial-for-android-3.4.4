@@ -84,4 +84,12 @@ public class MainActivity extends AppCompatActivity implements FragmentManager.O
         super.onNewIntent(intent);
     }
 
+    // 27.11.2026: any touch wakes the dimmed measurement screen
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        TerminalFragment terminal = (TerminalFragment) getSupportFragmentManager().findFragmentByTag("terminal");
+        if (terminal != null) terminal.onUserActivity();
+    }
+
 }
