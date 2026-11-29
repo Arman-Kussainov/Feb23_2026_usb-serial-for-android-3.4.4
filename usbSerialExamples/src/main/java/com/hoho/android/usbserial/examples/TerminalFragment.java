@@ -695,6 +695,14 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         for (UsbDevice v : usbManager.getDeviceList().values())
             if (v.getDeviceId() == deviceId)
                 device = v;
+        // 29.11.2026: after a reset/re-plug Android gives the chip a new id -> find it by VID:PID
+        if (device == null && lastVid >= 0) {
+            for (UsbDevice v : usbManager.getDeviceList().values())
+                if (v.getVendorId() == lastVid && v.getProductId() == lastPid) {
+                    device = v;
+                    deviceId = v.getDeviceId();
+                }
+        }
         if (device == null) {
             status("connection failed: device not found");
             return;
@@ -751,6 +759,9 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
             }
             status("connected");
             connected = true;
+            lastVid = device.getVendorId();
+            lastPid = device.getProductId();
+            lastPacketMs = System.currentTimeMillis();   // watchdog: 10 s of grace from now
             deviceLabel = describeDevice(driver);
             setConnStatus(true);
             if (baselineFrozen && countSegStartMs == 0) countSegStartMs = System.currentTimeMillis();
@@ -808,6 +819,7 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
     private void receive(byte[] data) {
 
         if (data.length == 0) return;
+        lastPacketMs = System.currentTimeMillis();   // watchdog
         pktCount++;   // 25.11.2026: packets/s indicator in the waveform title
 
         long now = System.currentTimeMillis();
@@ -842,7 +854,8 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         if (isLoggingWaveforms && baselineFrozen && wantPacket) {
             final byte[] dataCopy = data.clone();
             final long timestamp = now;
-            final String fileSuffix = sessionSuffix + (zeroOnly ? "_ZEROle" + zeroLevel : "");
+            final String fileSuffix = sessionSuffix + (zeroOnly ? "_ZEROle" + zeroLevel : "")
+                    + (partNo > 1 ? "_part" + partNo : "");
             diskExecutor.execute(() -> writeWaveformToFile(timestamp, dataCopy, fileSuffix));
             captureNextBuffer = false;
         }
@@ -926,7 +939,90 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         return pulses;
     }
 
+    // ---------------- 29.11.2026 watchdog, CSV parts, events log ----------------
+
+    // Watchdog: no data for NO_DATA_MS while the session is running -> close the USB port only
+    // (files stay open, the session and the baseline continue) and open it again; repeated every
+    // RETRY_MS until data come back. The time without data is not counted in the count rate.
+    private static final long NO_DATA_MS = 10000, RETRY_MS = 30000;
+    private volatile long lastPacketMs = 0;
+    private long lastReconnectMs = 0;
+    private int reconnects = 0;
+    private int lastVid = -1, lastPid = -1;
+
+    private void watchdog(long now) {
+        if (lastPacketMs == 0 || !isResumed()) return;              // nothing received yet in this run
+        long silent = now - lastPacketMs;
+        if (silent < NO_DATA_MS || now - lastReconnectMs < RETRY_MS) return;
+        lastReconnectMs = now;
+        reconnects++;
+        status("no data " + (silent / 1000) + " s \u2192 reconnect #" + reconnects);
+        if (connected) {
+            connected = false;
+            setConnStatus(false);
+            stopCountSegment(Math.max(lastPacketMs, countSegStartMs)); // stop the clock at the last data
+            if (usbIoManager != null) {
+                usbIoManager.setListener(null);
+                usbIoManager.stop();
+            }
+            usbIoManager = null;
+            try {
+                if (usbSerialPort != null) usbSerialPort.close();
+            } catch (IOException ignored) {}
+            usbSerialPort = null;
+        }
+        connect();
+    }
+
+    // Autosave: every PART_MS the CSV file is closed and the next frames go to "..._partN.csv";
+    // the session, the baseline and the counting are not interrupted.
+    private static final long PART_MS = 2L * 3600 * 1000;
+    private int partNo = 1;
+    private long partStartMs = 0;
+
+    private void rotateFileIfDue(long now) {
+        if (partStartMs == 0 || now - partStartMs < PART_MS) return;
+        partStartMs = now;
+        partNo++;
+        diskExecutor.execute(() -> {
+            try {
+                if (waveforms_writer != null) {
+                    waveforms_writer.flush();
+                    waveforms_writer.close();
+                    waveforms_writer = null;
+                    if (getContext() != null && WaveformsDataFile != null)
+                        MediaScannerConnection.scanFile(getContext(), new String[]{WaveformsDataFile.getAbsolutePath()}, null, null);
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        });
+        status("autosave: file closed, next part " + partNo);
+    }
+
+    // Events log: every status message, with UTC time, in Events_<session start>.txt
+    private void logEvent(String msg) {
+        final File dir = CountsData;
+        final String name = "Events_" + sessionStamp + ".txt";
+        final long t = System.currentTimeMillis();
+        if (dir == null || sessionStamp.isEmpty()) return;
+        diskExecutor.execute(() -> {
+            File f = new File(dir, name);
+            boolean isNew = !f.exists();
+            try (FileWriter w = new FileWriter(f, true)) {
+                w.write(sdfDisk.format(new Date(t)) + "  " + msg + "\n");
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+            if (isNew && getContext() != null)
+                MediaScannerConnection.scanFile(getContext(), new String[]{f.getAbsolutePath()}, null, null);
+        });
+    }
+
     private void startSession(long now) {
+        partNo = 1;
+        partStartMs = 0;
+        reconnects = 0;
         zeroRunOpen = false;
         sessionStamp = stamp.format(new Date(now));
         sessionSuffix = "";
@@ -977,7 +1073,8 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
             waveTitle.setText("Signal waveform · NO DATA");
             waveTitle.setTextColor(0xFFB00020);
         } else {
-            waveTitle.setText("Signal waveform · " + rate + " pkt/s");
+            waveTitle.setText("Signal waveform · " + rate + " pkt/s"
+                    + (reconnects > 0 ? " · " + reconnects + " reconnect" + (reconnects > 1 ? "s" : "") : ""));
             waveTitle.setTextColor(getResources().getColor(R.color.ink));
         }
     }
@@ -1028,6 +1125,8 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
             drawTimeline();
         }
         clearWaveWindowByTime(now);
+        watchdog(now);
+        rotateFileIfDue(now);
         updateHeader();
         if (mcaDirty) drawSpectrum();
     }
@@ -1056,6 +1155,7 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         sessionSuffix = "_LNL" + low_noise + "_BL" + mode + baseline_val;
 
         if (connected && countSegStartMs == 0) countSegStartMs = now;   // counting starts now
+        partStartMs = now;                                               // first CSV part starts
         // Baseline known: clear the waveform plot once (removes the "measuring" label and the
         // pulses of the unstable first seconds) and draw the lines with their values
         if (!isDrawingPaused) {
@@ -1348,6 +1448,7 @@ public class TerminalFragment extends Fragment implements SerialInputOutputManag
         }
 
         String newLine = "[" + timestamp + " UTC] " + str;
+        logEvent(str);
 
         if (previousLine.isEmpty()) {
             receiveText.setText(newLine);
