@@ -1,156 +1,58 @@
-[![Actions Status](https://github.com/mik3y/usb-serial-for-android/workflows/build/badge.svg)](https://github.com/mik3y/usb-serial-for-android/actions)
-[![Jitpack](https://jitpack.io/v/mik3y/usb-serial-for-android.svg)](https://jitpack.io/#mik3y/usb-serial-for-android)
-[![Codacy](https://app.codacy.com/project/badge/Grade/ef799bba8a7343818af0a90eba3ecb46)](https://www.codacy.com/gh/kai-morich/usb-serial-for-android-mik3y/dashboard?utm_source=github.com&amp;utm_medium=referral&amp;utm_content=kai-morich/usb-serial-for-android-mik3y&amp;utm_campaign=Badge_Grade)
-[![codecov](https://codecov.io/gh/mik3y/usb-serial-for-android/branch/master/graph/badge.svg)](https://codecov.io/gh/mik3y/usb-serial-for-android)
+# Neutron Counter
 
-# usb-serial-for-android
+Android application for the readout of a ³He neutron counter (SNC-18 tube, amplifier and
+ADC board with an FTDI FT245R USB interface) by a smartphone, with event counting,
+pulse-height analysis and waveform recording.
 
-This is a driver library for communication with Arduinos and other USB serial hardware on
-Android, using the
-[Android USB Host Mode (OTG)](http://developer.android.com/guide/topics/connectivity/usb/host.html)
-available since Android 3.1 and working reliably since Android 4.2.
+This code accompanies the paper *Restoring ADC-clipped ³He counter pulses: spectroscopy
+with a smartphone readout* (A. S. Kussainov et al., 2026). The version used in the paper is
+tagged **[v3.0](../../tree/v3.0)**.
 
-No root access, ADK, or special kernel drivers are required; all drivers are implemented in
-Java.  You get a raw serial port with `read()`, `write()`, and [other functions](https://github.com/mik3y/usb-serial-for-android/wiki/FAQ#Feature_Matrix) for use with your own protocols.
+## What it does
 
-## Quick Start
+- Reads the ADC stream over USB OTG (31-sample frames, 10-bit ADC).
+- Measures the baseline automatically (median of quiet samples, frozen per session).
+- Counts events: normal mode (minimum below the lower noise level LNL + three non-decreasing
+  samples) or ZERO mode (any sample at or below the zero level; one event per clipped pulse).
+- Shows the count rate over a sliding window of 2–60 min with its Poisson error.
+- Builds an on-device spectrum of the overshoot height above the baseline.
+- Records every event frame and the following frame to a CSV file with UTC time stamps, for
+  the offline reconstruction of clipped pulses.
 
-**1.** Add library to your project:
+## Documentation
 
-Add jitpack.io repository to your root build.gradle:
-```gradle
-allprojects {
-    repositories {
-        ...
-        maven { url 'https://jitpack.io' }
-    }
-}
+- [docs/Neutron_Counter_v3.0_software_description.docx](docs/Neutron_Counter_v3.0_software_description.docx) —
+  full description: data stream, algorithms, interface, code structure.
+- [NOTES_NeutronCounter.md](NOTES_NeutronCounter.md) — working notes on behaviour and file formats.
+
+## Build and install
+
+Android Studio or the command line (Gradle 7.6, Android Gradle Plugin 7.4.1, JDK 11, e.g. the
+one bundled with Android Studio):
+
 ```
-Add library to dependencies
-```gradle
-dependencies {
-    implementation 'com.github.mik3y:usb-serial-for-android:3.4.3'
-}
-```
-
-**2.** If the app should be notified when a device is attached, add 
-[device_filter.xml](https://github.com/mik3y/usb-serial-for-android/blob/master/usbSerialExamples/src/main/res/xml/device_filter.xml) 
-to your project's `res/xml/` directory and configure in your `AndroidManifest.xml`.
-
-```xml
-<activity
-    android:name="..."
-    ...>
-    <intent-filter>
-        <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
-    </intent-filter>
-    <meta-data
-        android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
-        android:resource="@xml/device_filter" />
-</activity>
+./gradlew :usbSerialExamples:assembleDebug
+adb install -r usbSerialExamples/build/outputs/apk/debug/usbSerialExamples-debug.apk
 ```
 
-**3.** Use it! Example code snippet:
+Minimum Android 5.0 (API 21). Tested on a Meizu M8c (Android 7.1.2).
 
-open device:
-```java
-    // Find all available drivers from attached devices.
-    UsbManager manager = (UsbManager) getSystemService(Context.USB_SERVICE);
-    List<UsbSerialDriver> availableDrivers = UsbSerialProber.getDefaultProber().findAllDrivers(manager);
-    if (availableDrivers.isEmpty()) {
-        return;
-    }
+## Project layout
 
-    // Open a connection to the first available driver.
-    UsbSerialDriver driver = availableDrivers.get(0);
-    UsbDeviceConnection connection = manager.openDevice(driver.getDevice());
-    if (connection == null) {
-        // add UsbManager.requestPermission(driver.getDevice(), ..) handling here
-        return;
-    }
+- `usbSerialExamples/` — the application (`TerminalFragment` holds the measurement logic).
+- `usbSerialForAndroid/` — the unmodified usb-serial-for-android 3.4.4 library.
 
-    UsbSerialPort port = driver.getPorts().get(0); // Most devices have just one port (port 0)
-    port.open(connection);
-    port.setParameters(115200, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE);
-```
-then use direct read/write
-```java
-    port.write(request, WRITE_WAIT_MILLIS);
-    len = port.read(response, READ_WAIT_MILLIS);
-```
-or direct write + event driven read:
-```java
-    usbIoManager = new SerialInputOutputManager(usbSerialPort, this);
-    usbIoManager.start();
-    ...
-    port.write("hello".getBytes(), WRITE_WAIT_MILLIS);
-    
-@Override
-public void onNewData(byte[] data) {
-    runOnUiThread(() -> { textView.append(new String(data)); });
-}
-```
-and finally:
-```java
-    port.close();
-```
+## How to cite
 
-For a simple example, see
-[UsbSerialExamples](https://github.com/mik3y/usb-serial-for-android/blob/master/usbSerialExamples)
-folder in this project.
+> A. S. Kussainov, "Neutron Counter: Android application for 3He neutron counter readout and
+> pulse-height analysis," version 3.0. GitHub, 2026. [Online]. Available:
+> https://github.com/Arman-Kussainov/Feb23_2026_usb-serial-for-android-3.4.4/tree/v3.0
 
-For a more complete example with background service to stay connected while
-the app is not visible or rotating, see separate github project 
-[SimpleUsbTerminal](https://github.com/kai-morich/SimpleUsbTerminal).
+## License and credits
 
-## Probing for Unrecognized Devices
+© 2022–2026 Arman Kussainov, MIT License (see [LICENSE.txt](LICENSE.txt)).
 
-Sometimes you may need to do a little extra work to support devices which
-usb-serial-for-android doesn't (yet) know about -- but which you know to be
-compatible with one of the built-in drivers.  This may be the case for a brand
-new device or for one using a custom VID/PID pair.
-
-UsbSerialProber is a class to help you find and instantiate compatible
-UsbSerialDrivers from the tree of connected UsbDevices.  Normally, you will use
-the default prober returned by ``UsbSerialProber.getDefaultProber()``, which
-uses the built-in list of well-known VIDs and PIDs that are supported by our
-drivers.
-
-To use your own set of rules, create and use a custom prober:
-
-```java
-// Probe for our custom CDC devices, which use VID 0x1234
-// and PIDS 0x0001 and 0x0002.
-ProbeTable customTable = new ProbeTable();
-customTable.addProduct(0x1234, 0x0001, CdcAcmSerialDriver.class);
-customTable.addProduct(0x1234, 0x0002, CdcAcmSerialDriver.class);
-
-UsbSerialProber prober = new UsbSerialProber(customTable);
-List<UsbSerialDriver> drivers = prober.findAllDrivers(usbManager);
-// ...
-```
-
-Of course, nothing requires you to use UsbSerialProber at all: you can
-instantiate driver classes directly if you know what you're doing; just supply
-a compatible UsbDevice.
-
-## Compatible Devices
-
-This library supports USB to serial converter chips:
-* FTDI FT232R, FT232H, FT2232H, FT4232H, FT230X, FT231X, FT234XD
-* Prolific PL2303
-* Silabs CP2102 and all other CP210x
-* Qinheng CH340, CH341A
-
-and devices implementing the CDC/ACM protocol like
-* Arduino using ATmega32U4
-* Digispark using V-USB software USB
-* BBC micro:bit using ARM mbed DAPLink firmware
-* ...
-
-## Help & Discussion
-
-For common problems, see the [FAQ](https://github.com/mik3y/usb-serial-for-android/wiki/FAQ) wiki page.
-
-Are you using the library? Add your project to 
-[ProjectsUsingUsbSerialForAndroid](https://github.com/mik3y/usb-serial-for-android/wiki/Projects-Using-usb-serial-for-android).
+Built on [usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android)
+(© 2011–2013 Google Inc., © 2013 Mike Wakerly and contributors, MIT); its original README is in
+[docs/README_usb-serial-for-android.md](docs/README_usb-serial-for-android.md). Other
+third-party components are listed in [NOTICE.md](NOTICE.md).
